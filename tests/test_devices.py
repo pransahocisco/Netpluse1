@@ -1,9 +1,12 @@
 from datetime import datetime, timedelta
+from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import create_app
-from app.models import DeviceCreate, StatusUpdate
+from app.models import DeviceCreate, DeviceResponse, StatusUpdate
+from app.services.device_service import DeviceAlreadyExistsError
 
 
 def test_device_lifecycle() -> None:
@@ -35,6 +38,110 @@ def test_device_lifecycle() -> None:
     health = client.get("/health")
     assert health.status_code == 200
     assert health.json() == {"status": "ok"}
+
+
+def test_device_summary() -> None:
+    client = TestClient(create_app())
+
+    empty = client.get("/devices/summary")
+    assert empty.status_code == 200
+    assert empty.json() == {
+        "total_devices": 0,
+        "online_count": 0,
+        "offline_count": 0,
+        "device_types": [],
+    }
+
+    for device_type, status in (
+        ("switch", "online"),
+        ("router", "offline"),
+        ("switch", "offline"),
+        ("server", "online"),
+    ):
+        response = client.post(
+            "/devices",
+            json={
+                "name": device_type,
+                "device_type": device_type,
+                "ip_address": "192.168.1.1",
+                "status": status,
+            },
+        )
+        assert response.status_code == 201
+
+    summary = client.get("/devices/summary")
+    assert summary.status_code == 200
+    assert summary.json() == {
+        "total_devices": 4,
+        "online_count": 2,
+        "offline_count": 2,
+        "device_types": ["router", "server", "switch"],
+    }
+
+
+def test_missing_device_returns_not_found_for_get_and_status_update() -> None:
+    client = TestClient(create_app())
+    device_id = uuid4()
+    expected_detail = f"Device {device_id} was not found"
+
+    fetched = client.get(f"/devices/{device_id}")
+    updated = client.patch(f"/devices/{device_id}/status", json={"status": "offline"})
+
+    assert fetched.status_code == updated.status_code == 404
+    assert fetched.json() == updated.json() == {"detail": expected_detail}
+
+
+def test_probe_is_simulated_and_does_not_change_device_or_alerts() -> None:
+    client = TestClient(create_app())
+    created = client.post(
+        "/devices",
+        json={
+            "name": "Router",
+            "device_type": "router",
+            "ip_address": "192.168.1.1",
+            "status": "offline",
+        },
+    )
+    assert created.status_code == 201
+    device = created.json()
+
+    response = client.get(f"/devices/{device['device_id']}/probe")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "device_id": device["device_id"],
+        "reachable": True,
+        "simulated": True,
+    }
+    assert client.get(f"/devices/{device['device_id']}").json() == device
+    assert client.get("/alerts").json() == []
+
+
+def test_probe_missing_device_returns_not_found() -> None:
+    client = TestClient(create_app())
+    device_id = uuid4()
+
+    response = client.get(f"/devices/{device_id}/probe")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": f"Device {device_id} was not found"}
+
+
+def test_duplicate_registration_returns_conflict(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = create_app()
+
+    def reject_duplicate(device: DeviceResponse) -> DeviceResponse:
+        raise DeviceAlreadyExistsError("Device already exists")
+
+    monkeypatch.setattr(app.state.device_service, "register", reject_duplicate)
+    client = TestClient(app)
+    response = client.post(
+        "/devices",
+        json={"name": "Router", "device_type": "router", "ip_address": "192.168.1.1"},
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Device already exists"}
 
 
 def test_create_rejects_empty_name() -> None:

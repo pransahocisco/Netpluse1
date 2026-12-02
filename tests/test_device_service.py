@@ -39,6 +39,47 @@ def test_register_device(
     assert repository.get_device(device.device_id) == device
 
 
+def test_empty_device_summary(
+    setup_service: tuple[InMemoryDeviceRepository, DeviceService],
+) -> None:
+    _, service = setup_service
+
+    assert service.get_device_summary().model_dump() == {
+        "total_devices": 0,
+        "online_count": 0,
+        "offline_count": 0,
+        "device_types": [],
+    }
+
+
+def test_populated_device_summary_counts_and_sorts_unique_types(
+    setup_service: tuple[InMemoryDeviceRepository, DeviceService],
+) -> None:
+    _, service = setup_service
+    devices: list[tuple[Literal["router", "switch", "server"], Literal["online", "offline"]]] = [
+        ("switch", "offline"),
+        ("router", "online"),
+        ("server", "online"),
+        ("switch", "offline"),
+    ]
+    for device_type, status in devices:
+        service.register(
+            DeviceResponse(
+                name=device_type,
+                device_type=device_type,
+                ip_address="192.168.1.1",
+                status=status,
+            )
+        )
+
+    assert service.get_device_summary().model_dump() == {
+        "total_devices": 4,
+        "online_count": 2,
+        "offline_count": 2,
+        "device_types": ["router", "server", "switch"],
+    }
+
+
 def test_register_rejects_duplicate_device_id(
     setup_service: tuple[InMemoryDeviceRepository, DeviceService],
 ) -> None:
