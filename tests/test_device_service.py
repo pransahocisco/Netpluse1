@@ -1,0 +1,85 @@
+from typing import Literal
+from uuid import uuid4
+
+import pytest
+
+from app.models import DeviceResponse
+from app.repositories.device_repository import InMemoryDeviceRepository
+from app.services.device_service import (
+    DeviceAlreadyExistsError,
+    DeviceNotFoundError,
+    DeviceService,
+)
+
+
+@pytest.fixture
+def setup_service() -> tuple[InMemoryDeviceRepository, DeviceService]:
+    repository = InMemoryDeviceRepository()
+    return repository, DeviceService(repository)
+
+
+def make_device(status: Literal["online", "offline"] = "online") -> DeviceResponse:
+    return DeviceResponse(
+        name="Edge Router",
+        device_type="router",
+        ip_address="192.168.1.1",
+        status=status,
+    )
+
+
+def test_register_device(
+    setup_service: tuple[InMemoryDeviceRepository, DeviceService],
+) -> None:
+    repository, service = setup_service
+    device = make_device()
+
+    assert service.register(device) == device
+    assert service.get(device.device_id) == device
+    assert service.list() == [device]
+    assert repository.get_device(device.device_id) == device
+
+
+def test_register_rejects_duplicate_device_id(
+    setup_service: tuple[InMemoryDeviceRepository, DeviceService],
+) -> None:
+    _, service = setup_service
+    device = make_device()
+    service.register(device)
+
+    with pytest.raises(DeviceAlreadyExistsError):
+        service.register(device)
+
+
+def test_get_and_update_status_raise_for_missing_device(
+    setup_service: tuple[InMemoryDeviceRepository, DeviceService],
+) -> None:
+    _, service = setup_service
+    missing_id = uuid4()
+
+    with pytest.raises(DeviceNotFoundError):
+        service.get(missing_id)
+    with pytest.raises(DeviceNotFoundError):
+        service.update_status(missing_id, "offline")
+
+
+def test_initial_offline_registration_creates_no_alert(
+    setup_service: tuple[InMemoryDeviceRepository, DeviceService],
+) -> None:
+    repository, service = setup_service
+    service.register(make_device(status="offline"))
+    assert repository.list_alerts() == []
+
+
+def test_offline_transition_creates_one_alert_and_repeated_update_creates_no_more(
+    setup_service: tuple[InMemoryDeviceRepository, DeviceService],
+) -> None:
+    repository, service = setup_service
+    device = service.register(make_device())
+
+    assert service.update_status(device.device_id, "offline").status == "offline"
+    alerts = repository.list_alerts()
+    assert len(alerts) == 1
+    assert alerts[0].device_id == device.device_id
+
+    service.update_status(device.device_id, "offline")
+    assert repository.list_alerts() == alerts
