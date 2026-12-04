@@ -1,7 +1,8 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, status
 
+from app.db.database import Session, get_session
 from app.models import (
     AlertResponse,
     DeviceCreate,
@@ -12,18 +13,23 @@ from app.models import (
     StatusUpdate,
 )
 from app.repositories.contracts import DeviceRepository
+from app.repositories.sqlalchemy_device_repository import SQLAlchemyDeviceRepository
 from app.services.device_service import DeviceService
 from app.services.probe import simulate_device_probe
 
 router = APIRouter()
 
 
-def get_device_service(request: Request) -> DeviceService:
-    return request.app.state.device_service
+def get_device_repository(
+    session: Session = Depends(get_session, scope="function"),
+) -> DeviceRepository:
+    return SQLAlchemyDeviceRepository(session)
 
 
-def get_device_repository(request: Request) -> DeviceRepository:
-    return request.app.state.device_repository
+def get_device_service(
+    repository: DeviceRepository = Depends(get_device_repository, scope="function"),
+) -> DeviceService:
+    return DeviceService(repository)
 
 
 @router.post(
@@ -34,7 +40,7 @@ def get_device_repository(request: Request) -> DeviceRepository:
 )
 def create_device(
     payload: DeviceCreate,
-    service: DeviceService = Depends(get_device_service),
+    service: DeviceService = Depends(get_device_service, scope="function"),
 ) -> DeviceResponse:
     device = DeviceResponse(**payload.model_dump())
     return service.register(device)
@@ -42,14 +48,14 @@ def create_device(
 
 @router.get("/devices", response_model=list[DeviceResponse])
 def list_devices(
-    service: DeviceService = Depends(get_device_service),
+    service: DeviceService = Depends(get_device_service, scope="function"),
 ) -> list[DeviceResponse]:
     return service.list()
 
 
 @router.get("/devices/summary", response_model=DeviceSummary)
 def get_device_summary(
-    service: DeviceService = Depends(get_device_service),
+    service: DeviceService = Depends(get_device_service, scope="function"),
 ) -> DeviceSummary:
     return service.get_device_summary()
 
@@ -61,7 +67,7 @@ def get_device_summary(
 )
 def get_device(
     device_id: UUID,
-    service: DeviceService = Depends(get_device_service),
+    service: DeviceService = Depends(get_device_service, scope="function"),
 ) -> DeviceResponse:
     return service.get(device_id)
 
@@ -73,7 +79,7 @@ def get_device(
 )
 async def probe_device(
     device_id: UUID,
-    service: DeviceService = Depends(get_device_service),
+    service: DeviceService = Depends(get_device_service, scope="function"),
 ) -> dict[str, str | bool]:
     service.get_device(device_id)
     return await simulate_device_probe(str(device_id))
@@ -87,14 +93,14 @@ async def probe_device(
 def update_device(
     device_id: UUID,
     payload: StatusUpdate,
-    service: DeviceService = Depends(get_device_service),
+    service: DeviceService = Depends(get_device_service, scope="function"),
 ) -> DeviceResponse:
     return service.update_status(device_id, payload.status)
 
 
 @router.get("/alerts", response_model=list[AlertResponse], tags=["alerts"])
 def list_alerts(
-    repository: DeviceRepository = Depends(get_device_repository),
+    repository: DeviceRepository = Depends(get_device_repository, scope="function"),
 ) -> list[AlertResponse]:
     return repository.list_alerts()
 
