@@ -3,6 +3,8 @@
 A small FastAPI service for managing devices in the local SQLite database
 `netpulse.db`.
 
+## Before you begin
+
 Install dependencies and start the development server from the project root:
 
 ```bash
@@ -13,6 +15,15 @@ python -m uvicorn app.main:app --reload
 Open `http://127.0.0.1:8000/docs` to use the API. Run tests with
 `python -m pytest -q`. API tests override the database session with temporary
 SQLite databases and do not use `netpulse.db`.
+
+In PowerShell, check the response's request ID without changing data:
+
+```powershell
+$r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8000/health' -Headers @{'X-Request-ID' = 'lab-trace-health'}
+$r.Headers["X-Request-ID"]
+```
+
+Use `/docs` for normal request bodies.
 
 ## Structured logs and request tracing
 
@@ -122,6 +133,26 @@ handling.
 
 ## Troubleshooting
 
+- **No JSON output**: Check that structlog is configured at application startup,
+  `_render_json` (which invokes `JSONRenderer`) is the last processor, and the
+  application logger level is INFO. Uvicorn logs remain plain text.
+- **Missing request ID**: Middleware must call `clear_contextvars()` and
+  `bind_contextvars()` before `call_next`; the processor chain must include
+  `merge_contextvars`.
+- **Duplicate log lines**: Remove extra logging handlers and avoid printing the
+  same event through both standard logging and structlog.
+- **Request ID differs between layers**: Generate or accept the ID once in
+  middleware, bind it to the request context, and reuse it in routes and
+  services rather than generating new IDs there.
+- **Tests change `netpulse.db`**: Override the same `get_session` dependency
+  used by the routes. TestClient tests must use a temporary SQLite database,
+  never the live database; clear overrides during teardown.
+- **Unexpected secret appears**: Remove request-body logging and check that
+  redaction runs before JSON rendering. It masks only explicitly configured
+  top-level keys, not nested values or secrets in messages.
+- **PowerShell command fails**: Use the `Invoke-WebRequest` example in
+  [Before you begin](#before-you-begin) and read
+  `$r.Headers["X-Request-ID"]`. Use `/docs` for normal request bodies.
 - **`ModuleNotFoundError: sqlalchemy`**: Activate the project environment and
   run `python -m pip install "SQLAlchemy>=2,<3"`.
 - **`no such table: devices`**: Import ORM models before
