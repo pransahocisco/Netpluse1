@@ -3,10 +3,23 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import sessionmaker
 
+from app.db import database
+import app.main as main
 from app.main import create_app
-from app.models import DeviceCreate, DeviceResponse, StatusUpdate
+from app.models import DeviceCreate, StatusUpdate
+from app.routes.devices import get_device_service
 from app.services.device_service import DeviceAlreadyExistsError
+
+
+@pytest.fixture(autouse=True)
+def use_temporary_database(
+    sqlite_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=sqlite_engine))
+    monkeypatch.setattr(main, "engine", sqlite_engine)
 
 
 def test_device_lifecycle() -> None:
@@ -127,13 +140,13 @@ def test_probe_missing_device_returns_not_found() -> None:
     assert response.json() == {"detail": f"Device {device_id} was not found"}
 
 
-def test_duplicate_registration_returns_conflict(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_duplicate_registration_returns_conflict() -> None:
     app = create_app()
 
-    def reject_duplicate(device: DeviceResponse) -> DeviceResponse:
+    def reject_duplicate() -> None:
         raise DeviceAlreadyExistsError("Device already exists")
 
-    monkeypatch.setattr(app.state.device_service, "register", reject_duplicate)
+    app.dependency_overrides[get_device_service] = reject_duplicate
     client = TestClient(app)
     response = client.post(
         "/devices",

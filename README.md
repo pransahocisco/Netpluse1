@@ -1,11 +1,12 @@
 # Device API
 
-A small in-memory FastAPI service for managing devices.
+A small FastAPI service for managing devices in the local SQLite database
+`netpulse.db`.
 
 Start the development server from the project root:
 
 ```bash
-uvicorn app.main:app --reload
+python -m uvicorn app.main:app --reload
 ```
 
 Run tests with `pytest`.
@@ -26,6 +27,18 @@ Compare sequential and concurrent simulated probes from the project root:
 python -m examples.async_probe_demo
 ```
 
+The HTTP API demonstrates Create with `POST /devices`, Read with `GET /devices`
+and `GET /devices/{device_id}`, and Update with
+`PATCH /devices/{device_id}/status`. There is no public Delete endpoint. To see
+Delete in isolation, run the CRUD demo:
+
+```bash
+python -m examples.sqlite_crud_demo
+```
+
+The demo creates and deletes a sample device in a temporary SQLite database; it
+does not touch `netpulse.db`.
+
 ## Test alerts in Swagger
 
 Open `http://127.0.0.1:8000/docs` and use **Try it out**:
@@ -36,14 +49,16 @@ Open `http://127.0.0.1:8000/docs` and use **Try it out**:
 3. Send the same PATCH again, then call `GET /alerts`. Only one alert should
    have been created for that transition.
 
-Devices and alerts are stored only in memory. Restarting or reloading the
-server clears both lists; register devices again after a restart.
+Devices and alerts persist in `netpulse.db` across server restarts. The probe
+endpoint remains simulated and does not change device status or alerts.
 
-## Future storage
+The SQLAlchemy repository implements the shared `DeviceRepository` protocol,
+so the service's business rules are independent of database operations.
 
-The service receives its repository through its constructor. A later database
-repository can implement the same operations and be supplied in the app
-factory. The service, event, and route repository annotations use the shared
-`DeviceRepository` protocol, so the service's business rules can stay
-unchanged. A database implementation should also enforce uniqueness and
-status transitions safely across concurrent processes.
+Uvicorn is the ASGI server, and FastAPI is the ASGI application it runs. ASGI
+supports asynchronous endpoints such as the simulated probe. This small lab's
+async probe handler performs a synchronous SQLAlchemy lookup, which briefly
+blocks the event loop; production code should move that lookup to a synchronous
+`def` route/dependency or use an async SQLAlchemy stack. The older WSGI
+interface is synchronous and does not provide ASGI's native async request
+handling.
