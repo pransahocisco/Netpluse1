@@ -1,0 +1,30 @@
+.analytics { margin: 30px 0; }
+.analytics > h2 { margin: 0 0 8px; font-size: 22px; }
+.analytics-intro { margin: 0 0 20px; color: #5e7081; font-size: 14px; line-height: 1.6; }
+.analytics-overview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.analytics-panel { min-width: 0; padding: 24px; background: #fff; border: 1px solid #dfe7ec; border-radius: 12px; }
+.analytics-panel h3 { margin: 0 0 18px; font-size: 18px; }
+.analytics-panel h4 { margin: 20px 0 12px; font-size: 14px; }
+.analytics-panel p { color: #526579; font-size: 13px; line-height: 1.6; }
+.analytics-legend { display: flex; align-items: center; gap: 8px; }
+.analytics-legend span { width: 10px; height: 10px; border-radius: 2px; }
+.analytics-legend .legend-offline { margin-left: 12px; }
+.legend-online, .bar-online { background: #138167; }
+.legend-offline, .bar-offline { background: #b36b16; }
+.distribution-row + .distribution-row { margin-top: 20px; }
+.distribution-label { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 13px; margin-bottom: 8px; }
+.distribution-bar { display: flex; height: 20px; overflow: hidden; border-radius: 5px; background: #edf1f4; }
+.alert-totals { display: flex; gap: 32px; flex-wrap: wrap; margin: 0; }
+.alert-totals dt { color: #526579; font-size: 13px; }
+.alert-totals dd { font-size: 32px; font-weight: 700; margin: 6px 0; }
+.analytics-id { display: block; overflow-wrap: anywhere; color: #627588; font: 11px/1.6 var(--mono); font-weight: 400; margin-top: 5px; }
+.latest-alerts { margin-top: 20px; }
+.latest-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 16px; }
+.latest-alert { min-width: 0; border: 1px solid #e1e9ef; border-radius: 8px; padding: 16px; background: #f7fafb; overflow-wrap: anywhere; }
+.latest-alert h4 { margin: 0 0 8px; }
+.latest-alert time { color: #627588; font-size: 12px; }
+.latest-alert p { margin-bottom: 8px; }
+@media (max-width: 700px) {
+  .analytics-overview { grid-template-columns: 1fr; }
+  .analytics-panel { padding: 20px; }
+}

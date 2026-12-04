@@ -65,6 +65,94 @@ retrying: the server may already have saved the device.
 For static production hosting, configure the web server to forward `/devices`
 to FastAPI as well; Vite's development proxy does not ship in the build.
 
+## Hands-on 7: read-only SQLite analytics
+
+The existing React dashboard adds Device Analytics stacked bars and Alert
+Analytics totals, repeated-alert devices and latest-alert cards. Values come
+from `/analytics/devices` through the Vite proxy; table filters never scope the
+analytics. Loading, empty and retryable error states are independent of the
+inventory, and successful registration refreshes analytics too. Production
+hosting must proxy `/analytics` to FastAPI as well as `/devices`.
+
+`GET /analytics/devices` returns full-inventory `total_devices`, `online_count`,
+`offline_count`, grouped `devices_by_type`, `total_alerts`, `alerts_per_device`,
+`repeated_alert_device_count`, `repeated_alert_devices`, and `latest_alerts`.
+The existing device/alert endpoints and request tracing are unchanged.
+
+The actual tables are `devices(device_id, name, device_type, ip_address, status)`
+and `alerts(id, device_id, message, timestamp)`. UUIDs are stored as 32-character
+hex strings. There is no declared foreign key or ORM relationship: explicit
+joins associate `alerts.device_id` with `devices.device_id`.
+
+- `COUNT` and conditional counts aggregate device totals; `GROUP BY device_type`
+  computes online/offline counts per type.
+- A `LEFT OUTER JOIN` and `COUNT(alerts.id)` retain devices with zero alerts.
+- An `INNER JOIN`, `GROUP BY`, and `HAVING COUNT(alerts.id) > 1` find repeaters.
+- A correlated `NOT EXISTS` subquery selects one latest alert per device.
+  `AND`/`OR` compare timestamps and break ties with the higher alert ID;
+  results sort by timestamp descending, then ID descending.
+- Total alerts include historical orphans; device-specific lists include only
+  alerts matching an existing device. SQLite's naive stored UTC timestamps are
+  restored to UTC in analytics JSON. Empty databases return zero counts and lists.
+
+Inspect the exact repository queries without changing data:
+
+```bash
+python -m scripts.explain_analytics
+```
+
+The current small lab uses scans, temporary grouping/sorting B-trees and the
+existing device primary-key index; SQLite may build an automatic covering index
+for the outer join. No persistent index is added for only a few alert rows.
+Revisit `(device_id, timestamp, id)` with measured workloads as alerts grow.
+
+### Repeatable demo alerts and backup
+
+Run from the project root using the existing environment:
+
+```bash
+python -m scripts.seed_demo_alerts
+python -m scripts.seed_demo_alerts
+python -m scripts.seed_demo_alerts --cleanup
+```
+
+Each CLI invocation first makes an integrity-checked SQLite backup under
+`backups/hands-on-7/` using SQLite's backup API, then acquires a write lock.
+The first seed inserts four clearly marked synthetic alerts against existing
+devices (two on the same device); the second skips the same four markers.
+Existing non-demo alerts are preserved. No device status or other device field
+is changed: an alert is historical data, not the current health state.
+The seed prefers devices without non-demo alerts when possible. Device UUIDs
+and reported alert IDs depend on the existing data; reference counts are not
+hardcoded.
+
+Cleanup deletes only rows whose messages exactly match the four reserved
+`[NETPULSE-H07-DEMO:v1:1]` through `:4]` messages defined in
+`scripts/seed_demo_alerts.py`, not arbitrary `DEMO` text or matching prefixes.
+It is safe to repeat and makes a backup before deleting. Seed/cleanup use the
+existing session commit/rollback lifecycle. Backups and live SQLite files must
+not be committed or included in the source ZIP. Keep the backup path printed
+by the command; a full restore should be reviewed with the server stopped,
+since restoring a backup would also overwrite any later legitimate writes.
+
+### Git checkpoint and source archive
+
+After reviewing `git diff`, running `python -m pytest -q`, `git diff --check`
+and the frontend build, PowerShell users can run:
+
+```powershell
+.\04_Git_Checkpoint_and_ZIP_Commands.ps1 -CreateCheckpoint
+```
+
+This creates the reviewed commit and annotated tag `netpulse-hands-on-07`, then
+exports `NetPulse_HandsOn07_Source.zip` using `git archive`. Without
+`-CreateCheckpoint`, it only re-exports the existing tag. The source selection
+includes the application, frontend manifests/source, scripts, examples and tests;
+it excludes SQLite, backups, secrets, dependencies, build output and evidence PDFs.
+The ZIP is a local deliverable, not a tracked build artifact. On Linux, use the
+equivalent `git commit`, `git tag -a`, and `git archive` commands with the same
+source paths listed in the PowerShell script.
+
 ## Device registration contract
 
 `POST /devices` requires `name` (a non-blank string), `device_type` (`router`,
