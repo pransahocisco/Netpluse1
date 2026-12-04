@@ -25,6 +25,27 @@ $r.Headers["X-Request-ID"]
 
 Use `/docs` for normal request bodies.
 
+## React dashboard
+
+Keep FastAPI running at `http://127.0.0.1:8000`. In another terminal:
+
+```bash
+cd frontend
+npm install
+npm run build
+npm run dev
+```
+
+Open the local Vite URL shown in the terminal, usually
+`http://127.0.0.1:5173/`. The development proxy forwards `/devices` to
+FastAPI. The read-only dashboard fetches the complete JSON device list on
+load, calculates total/online/offline cards, and displays the inventory with
+loading, empty, and error states. Refreshing fetches the persisted records
+again. `npm run lint` checks the frontend.
+
+For static production hosting, configure the web server to forward `/devices`
+to FastAPI as well; Vite's development proxy does not ship in the build.
+
 ## Structured logs and request tracing
 
 At startup, application loggers default to INFO. Registration emits
@@ -67,6 +88,35 @@ in event names, request IDs, URL paths, or exception messages.
 FastAPI generates `/openapi.json` from the routes, response declarations, and
 Pydantic model schemas. Swagger UI at `/docs` uses that schema to display the
 API and its examples.
+
+## Device filters and demo seed
+
+`GET /devices` accepts optional `status` (`online` or `offline`), `device_type`
+(`router`, `switch`, or `server`), `search`, `limit`, and `offset`. Filters
+combine with AND; search is a case-insensitive substring match on name or IP
+address. Results remain a JSON list, sorted by `device_id` before pagination.
+Without limit and offset, all matches are returned. Supplying offset alone
+(including `offset=0`) uses `DEFAULT_PAGE_SIZE = 10`, configured in
+`app/services/device_service.py`. Limits must be 1-100 and offsets nonnegative;
+invalid values return 422.
+
+For example: `/devices?status=offline&device_type=router&search=branch&limit=5&offset=0`.
+Request IDs and structured logging work as before.
+
+To insert the 15 Hands-on 5 demo devices into the existing SQLite database,
+run from the project root after the app has initialized its tables:
+
+```bash
+python -m scripts.seed_devices
+```
+
+The script uses the existing `get_session()` commit/rollback lifecycle and
+generates UUIDs through the existing device model. It skips any row whose
+name or IP already exists, reports inserted/skipped counts after commit, and
+never updates or deletes existing records. Repeated runs therefore preserve
+existing statuses and alerts, even if a demo device has since changed. Status
+is supported on creation, so initially offline seed devices do not generate
+transition alerts.
 
 `GET /devices/summary` returns device totals, online and offline counts, and
 the sorted distinct device types.
@@ -147,7 +197,7 @@ preserved.
 - [x] Configured top-level sensitive keys are masked. Application logs exclude
   request bodies; tests use fake secrets only. Redaction remains a last-resort
   safety net, not protection for nested structures or sensitive messages.
-- [x] Tests use isolated SQLite databases, and all 48 tests pass.
+- [x] Tests use isolated SQLite databases, and all existing and new tests pass.
 - [x] The offline-alert workflow can be investigated using one request ID;
   repeating an offline update creates no duplicate alert.
 

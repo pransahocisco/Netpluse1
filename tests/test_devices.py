@@ -17,7 +17,7 @@ from structlog.contextvars import bind_contextvars, get_contextvars
 from app.db.models import AlertRow, DeviceRow
 from app.main import request_id_middleware
 from app.logging_config import configure_logging
-from app.models import DeviceCreate, StatusUpdate
+from app.models import DeviceCreate, DeviceResponse, StatusUpdate
 from app.routes.devices import get_device_service
 from app.services.device_service import DeviceAlreadyExistsError
 
@@ -56,6 +56,86 @@ def test_device_lifecycle(app: FastAPI) -> None:
     health = client.get("/health")
     assert health.status_code == 200
     assert health.json() == {"status": "ok"}
+
+
+@pytest.fixture
+def query_devices(sqlite_engine: Engine) -> list[DeviceResponse]:
+    devices = [
+        DeviceResponse(
+            device_id=UUID(int=number),
+            name=f"Edge Router {number}" if number % 2 else f"Access Switch {number}",
+            device_type="router" if number % 2 else "switch",
+            ip_address=f"192.0.2.{number}",
+            status="offline" if number % 3 == 0 else "online",
+        )
+        for number in range(1, 16)
+    ]
+    with Session(sqlite_engine) as session:
+        session.add_all(
+            DeviceRow(**device.model_dump()) for device in reversed(devices)
+        )
+        session.commit()
+    return devices
+
+
+@pytest.mark.parametrize(
+    ("params", "expected_ids"),
+    [
+        ({}, list(range(1, 16))),
+        ({"status": "offline"}, [3, 6, 9, 12, 15]),
+        ({"device_type": "switch"}, [2, 4, 6, 8, 10, 12, 14]),
+        ({"search": "rOuTeR"}, [1, 3, 5, 7, 9, 11, 13, 15]),
+        ({"search": "192.0.2.1"}, [1, 10, 11, 12, 13, 14, 15]),
+        ({"status": "offline", "device_type": "router", "search": "EDGE"}, [3, 9, 15]),
+        (
+            {"status": "offline", "device_type": "router", "limit": 1, "offset": 1},
+            [9],
+        ),
+        ({"limit": 2, "offset": 3}, [4, 5]),
+        ({"limit": 2}, [1, 2]),
+        ({"offset": 2}, list(range(3, 13))),
+        ({"offset": 0}, list(range(1, 11))),
+        ({"offset": 99}, []),
+        ({"limit": 100}, list(range(1, 16))),
+        ({"search": "no matches"}, []),
+    ],
+)
+def test_list_devices_filters_and_paginates_in_uuid_order(
+    app: FastAPI,
+    query_devices: list[DeviceResponse],
+    params: dict[str, str | int],
+    expected_ids: list[int],
+) -> None:
+    response = TestClient(app).get(
+        "/devices", params=params, headers={"X-Request-ID": "lab-trace-501"}
+    )
+
+    assert response.status_code == 200
+    assert response.headers["X-Request-ID"] == "lab-trace-501"
+    assert response.json() == [
+        device.model_dump(mode="json")
+        for device in query_devices
+        if device.device_id.int in expected_ids
+    ]
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"limit": 0},
+        {"limit": 101},
+        {"offset": -1},
+        {"status": "unknown"},
+        {"device_type": "unknown"},
+    ],
+)
+def test_list_devices_rejects_invalid_query(
+    app: FastAPI, params: dict[str, str | int]
+) -> None:
+    response = TestClient(app).get("/devices", params=params)
+
+    assert response.status_code == 422
+    assert "X-Request-ID" in response.headers
 
 
 def test_api_emits_structured_registration_and_missing_device_events(
