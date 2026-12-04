@@ -14,6 +14,7 @@ from structlog.contextvars import bind_contextvars, clear_contextvars
 from app.db import models
 from app.db.database import Base, engine
 from app.logging_config import configure_logging
+from app.routes.analytics import router as analytics_router
 from app.routes.devices import router as devices_router
 from app.services.device_service import DeviceAlreadyExistsError, DeviceError, DeviceNotFoundError
 
@@ -105,6 +106,7 @@ def create_app() -> FastAPI:
         return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
 
     app.include_router(devices_router)
+    app.include_router(analytics_router)
     return app
 
 

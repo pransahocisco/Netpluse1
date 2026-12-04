@@ -79,3 +79,41 @@ class AlertResponse(BaseModel):
 
 class HealthResponse(BaseModel):
     status: Literal["ok"]
+
+
+class DeviceTypeAnalytics(BaseModel):
+    device_type: Literal["router", "switch", "server"]
+    total_devices: int
+    online_count: int
+    offline_count: int
+
+
+class DeviceAlertCount(BaseModel):
+    device_id: UUID
+    device_name: str
+    alert_count: int
+
+
+class LatestDeviceAlert(BaseModel):
+    alert_id: int
+    device_id: UUID
+    device_name: str
+    message: str
+    timestamp: datetime
+
+    @field_validator("timestamp")
+    @classmethod
+    def restore_sqlite_utc(cls, value: datetime) -> datetime:
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+class DeviceAnalytics(BaseModel):
+    total_devices: int
+    online_count: int
+    offline_count: int
+    devices_by_type: list[DeviceTypeAnalytics]
+    total_alerts: int
+    alerts_per_device: list[DeviceAlertCount]
+    repeated_alert_device_count: int
+    repeated_alert_devices: list[DeviceAlertCount]
+    latest_alerts: list[LatestDeviceAlert]

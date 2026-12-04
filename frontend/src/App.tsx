@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { deviceStatuses, deviceTypes, fetchDevices, type Device, type DeviceFilters } from './api/devices'
 import { DeviceRegistrationForm } from './components/DeviceRegistrationForm'
+import { DeviceAnalyticsPanel } from './components/DeviceAnalyticsPanel'
 import './App.css'
 
 type DeviceState =
@@ -159,6 +160,8 @@ function App() {
             <button type="button" className="secondary-button" onClick={reloadDevices}>Retry totals</button>
           </div>
         )}
+
+        <DeviceAnalyticsPanel key={attempt} />
 
         <section className="inventory" aria-labelledby="inventory-title" aria-busy={inventoryState.status === 'loading'}>
           <div className="inventory-heading">
