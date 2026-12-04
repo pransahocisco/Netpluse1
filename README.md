@@ -62,3 +62,20 @@ blocks the event loop; production code should move that lookup to a synchronous
 `def` route/dependency or use an async SQLAlchemy stack. The older WSGI
 interface is synchronous and does not provide ASGI's native async request
 handling.
+
+## Troubleshooting
+
+- **`ModuleNotFoundError: sqlalchemy`**: Activate the project environment and
+  run `python -m pip install "SQLAlchemy>=2,<3"`.
+- **`no such table: devices`**: Import ORM models before
+  `Base.metadata.create_all()` and check that the app and tests point to their
+  intended SQLite files.
+- **SQLite objects created in a thread**: Use
+  `connect_args={"check_same_thread": False}` for this sync FastAPI + SQLite
+  exercise and use a request-scoped session.
+- **Database is empty after restart**: Check the SQLite URL and current working
+  directory; do not create a new temporary database on every app startup.
+- **Duplicate alert or partially saved status**: Keep status and alert in one
+  transaction, commit once, and roll back on failure.
+- **Existing tests unexpectedly fail**: Check dependency overrides and ensure
+  database tests use isolated temporary SQLite files.
