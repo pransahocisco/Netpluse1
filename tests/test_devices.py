@@ -1,29 +1,34 @@
+import asyncio
+from collections.abc import Callable
 from datetime import datetime, timedelta
-from uuid import uuid4
+import json
+import logging
+from uuid import UUID, uuid4
 
 import pytest
+from fastapi import FastAPI, Request
+from fastapi.responses import Response
 from fastapi.testclient import TestClient
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from structlog.contextvars import bind_contextvars, get_contextvars
 
-from app.db import database
-import app.main as main
-from app.main import create_app
+from app.db.models import AlertRow, DeviceRow
+from app.main import request_id_middleware
+from app.logging_config import configure_logging
 from app.models import DeviceCreate, StatusUpdate
 from app.routes.devices import get_device_service
 from app.services.device_service import DeviceAlreadyExistsError
 
 
-@pytest.fixture(autouse=True)
-def use_temporary_database(
-    sqlite_engine: Engine, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=sqlite_engine))
-    monkeypatch.setattr(main, "engine", sqlite_engine)
+@pytest.fixture
+def app(isolated_app: Callable[[Engine], FastAPI], sqlite_engine: Engine) -> FastAPI:
+    return isolated_app(sqlite_engine)
 
 
-def test_device_lifecycle() -> None:
-    client = TestClient(create_app())
+def test_device_lifecycle(app: FastAPI) -> None:
+    client = TestClient(app)
 
     created = client.post(
         "/devices",
@@ -53,8 +58,307 @@ def test_device_lifecycle() -> None:
     assert health.json() == {"status": "ok"}
 
 
-def test_device_summary() -> None:
-    client = TestClient(create_app())
+def test_api_emits_structured_registration_and_missing_device_events(
+    caplog: pytest.LogCaptureFixture, app: FastAPI,
+) -> None:
+    configure_logging()
+    app_logger = logging.getLogger("app")
+    app_logger.addHandler(caplog.handler)
+    missing_id = uuid4()
+    try:
+        with caplog.at_level(logging.INFO, logger="app"):
+            with TestClient(app) as client:
+                created = client.post(
+                    "/devices",
+                    headers={"X-Request-ID": "lab-trace-101"},
+                    json={
+                        "name": "Private device name",
+                        "device_type": "router",
+                        "ip_address": "192.168.1.1",
+                    },
+                )
+                missing = client.get(
+                    f"/devices/{missing_id}", headers={"X-Request-ID": "unsafe/value"}
+                )
+    finally:
+        app_logger.removeHandler(caplog.handler)
+
+    assert created.status_code == 201
+    assert missing.status_code == 404
+    events = [json.loads(record.getMessage()) for record in caplog.records]
+    business_events = [event for event in events if event["event"] != "request_completed"]
+    assert [event["event"] for event in business_events] == [
+        "device_registration_requested",
+        "device_registered",
+        "device_request_failed",
+    ]
+    assert all(
+        event["device_id"] == created.json()["device_id"]
+        and event["level"] == "info"
+        and event["request_id"] == created.headers["X-Request-ID"] == "lab-trace-101"
+        for event in business_events[:2]
+    )
+    warning = business_events[2]
+    assert set(warning) == {"event", "level", "timestamp", "device_id", "request_id", "error_type"}
+    assert warning["level"] == "warning"
+    assert warning["error_type"] == "DeviceNotFoundError"
+    assert warning["device_id"] == str(missing_id)
+    assert warning["request_id"] == missing.headers["X-Request-ID"]
+    assert UUID(hex=warning["request_id"]).hex == warning["request_id"]
+    assert "unsafe/value" not in caplog.text
+    assert business_events[0]["request_id"] != warning["request_id"]
+    completed = [event for event in events if event["event"] == "request_completed"]
+    assert len(completed) == 2
+    assert completed[0]["status_code"] == 201
+    assert completed[0]["method"] == "POST"
+    assert completed[0]["path"] == "/devices"
+    assert completed[0]["request_id"] == "lab-trace-101"
+    assert completed[0]["duration_ms"] >= 0
+
+
+def test_status_and_alert_events_share_request_id_without_duplicates(
+    caplog: pytest.LogCaptureFixture, app: FastAPI,
+) -> None:
+    configure_logging()
+    app_logger = logging.getLogger("app")
+    app_logger.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.INFO, logger="app"):
+            with TestClient(app) as client:
+                created = client.post(
+                    "/devices",
+                    json={
+                        "name": "RTR-201",
+                        "device_type": "router",
+                        "ip_address": "192.168.1.1",
+                        "status": "online",
+                    },
+                )
+                device_id = created.json()["device_id"]
+                changed = client.patch(
+                    f"/devices/{device_id}/status",
+                    json={"status": "offline"},
+                    headers={"X-Request-ID": "lab-trace-201"},
+                )
+                repeated = client.patch(
+                    f"/devices/{device_id}/status",
+                    json={"status": "offline"},
+                    headers={"X-Request-ID": "repeat-trace"},
+                )
+                alerts = client.get("/alerts").json()
+                restored = client.patch(
+                    f"/devices/{device_id}/status",
+                    json={"status": "online"},
+                    headers={"X-Request-ID": "restore-trace"},
+                )
+    finally:
+        app_logger.removeHandler(caplog.handler)
+
+    assert created.status_code == 201
+    assert changed.status_code == repeated.status_code == restored.status_code == 200
+    assert len(alerts) == 1
+    assert alerts[0]["device_id"] == device_id
+    events = [json.loads(record.getMessage()) for record in caplog.records]
+    business_events = [event for event in events if event["event"] != "request_completed"]
+    changed_events = [event for event in business_events if event["request_id"] == "lab-trace-201"]
+    assert [event["event"] for event in changed_events] == [
+        "device_status_changed",
+        "offline_alert_created",
+    ]
+    assert all(event["device_id"] == device_id for event in changed_events)
+    assert not any(event["request_id"] == "repeat-trace" for event in business_events)
+    assert [event["event"] for event in business_events if event["request_id"] == "restore-trace"] == [
+        "device_status_changed"
+    ]
+
+
+def test_domain_errors_and_completed_requests_are_safe(
+    caplog: pytest.LogCaptureFixture, app: FastAPI,
+) -> None:
+    configure_logging()
+    app_logger = logging.getLogger("app")
+    app_logger.addHandler(caplog.handler)
+    missing_id = uuid4()
+    duplicate_id = uuid4()
+
+    def reject_duplicate() -> None:
+        raise DeviceAlreadyExistsError("Device already exists", device_id=duplicate_id)
+
+    try:
+        with caplog.at_level(logging.INFO, logger="app"):
+            with TestClient(app) as client:
+                missing = client.request(
+                    "GET",
+                    f"/devices/{missing_id}?token=query-secret",
+                    headers={"X-Request-ID": "lab-trace-301"},
+                    content="body-secret",
+                )
+                app.dependency_overrides[get_device_service] = reject_duplicate
+                duplicate = client.post(
+                    "/devices?token=query-secret",
+                    headers={"X-Request-ID": "conflict-trace"},
+                    json={
+                        "name": "body-secret",
+                        "device_type": "router",
+                        "ip_address": "192.168.1.1",
+                    },
+                )
+                unmatched = client.get(
+                    "/not-a-route?token=query-secret", headers={"X-Request-ID": "unmatched"}
+                )
+    finally:
+        app_logger.removeHandler(caplog.handler)
+
+    assert missing.status_code == unmatched.status_code == 404
+    assert missing.json() == {"detail": f"Device {missing_id} was not found"}
+    assert duplicate.status_code == 409
+    assert duplicate.json() == {"detail": "Device already exists"}
+    events = [json.loads(record.getMessage()) for record in caplog.records]
+    for request_id, device_id, error_type, code, method, path in (
+        ("lab-trace-301", missing_id, "DeviceNotFoundError", 404, "GET", "/devices/{device_id}"),
+        ("conflict-trace", duplicate_id, "DeviceAlreadyExistsError", 409, "POST", "/devices"),
+    ):
+        request_events = [event for event in events if event["request_id"] == request_id]
+        assert [event["event"] for event in request_events] == [
+            "device_request_failed",
+            "request_completed",
+        ]
+        warning, completed = request_events
+        assert warning["level"] == "warning"
+        assert warning["error_type"] == error_type
+        assert warning["device_id"] == str(device_id)
+        assert completed["method"] == method
+        assert completed["path"] == path
+        assert completed["status_code"] == code
+        assert isinstance(completed["duration_ms"], (int, float))
+        assert completed["duration_ms"] >= 0
+    unmatched_events = [event for event in events if event["request_id"] == "unmatched"]
+    assert len(unmatched_events) == 1
+    assert unmatched_events[0]["path"] == "/not-a-route"
+    assert unmatched_events[0]["status_code"] == 404
+    assert "query-secret" not in caplog.text
+    assert "body-secret" not in caplog.text
+
+
+@pytest.mark.parametrize("supplied_id", ["lab-trace-101", "a" * 64])
+def test_safe_request_id_is_returned(supplied_id: str, app: FastAPI) -> None:
+    client = TestClient(app)
+
+    response = client.get("/health", headers={"X-Request-ID": supplied_id})
+
+    assert response.status_code == 200
+    assert response.headers["X-Request-ID"] == supplied_id
+
+
+@pytest.mark.parametrize("supplied_id", [None, "", "a" * 65, "unsafe/value", "has space"])
+def test_missing_or_invalid_request_id_is_replaced(supplied_id: str | None, app: FastAPI) -> None:
+    client = TestClient(app)
+    headers = {"X-Request-ID": supplied_id} if supplied_id is not None else {}
+
+    response = client.get("/health", headers=headers)
+
+    request_id = response.headers["X-Request-ID"]
+    assert response.status_code == 200
+    assert UUID(hex=request_id).hex == request_id
+    assert request_id != supplied_id
+
+
+@pytest.mark.parametrize("supplied_id", [None, "valid-trace", "invalid/trace"])
+def test_request_id_is_present_in_rendered_json_log(
+    supplied_id: str | None, app: FastAPI, caplog: pytest.LogCaptureFixture
+) -> None:
+    configure_logging()
+    app_logger = logging.getLogger("app")
+    app_logger.addHandler(caplog.handler)
+    headers = {"X-Request-ID": supplied_id} if supplied_id is not None else {}
+    try:
+        with caplog.at_level(logging.INFO, logger="app"):
+            response = TestClient(app).get("/health", headers=headers)
+    finally:
+        app_logger.removeHandler(caplog.handler)
+
+    assert response.status_code == 200
+    request_id = response.headers["X-Request-ID"]
+    if supplied_id == "valid-trace":
+        assert request_id == supplied_id
+    else:
+        assert UUID(hex=request_id).hex == request_id
+        assert request_id != supplied_id
+    assert len(caplog.records) == 1
+    event = json.loads(caplog.records[0].getMessage())
+    assert event["event"] == "request_completed"
+    assert event["level"] == "info"
+    assert datetime.fromisoformat(event["timestamp"]).utcoffset() == timedelta(0)
+    assert event["request_id"] == request_id
+
+
+def test_request_context_is_cleared_on_exception() -> None:
+    async def exercise_middleware() -> None:
+        request = Request(
+            {"type": "http", "method": "GET", "path": "/", "headers": []}
+        )
+        bind_contextvars(previous="must be cleared")
+
+        async def fail(request: Request) -> Response:
+            assert set(get_contextvars()) == {"request_id"}
+            raise RuntimeError("request failed")
+
+        with pytest.raises(RuntimeError, match="request failed"):
+            await request_id_middleware(request, fail)
+        assert get_contextvars() == {}
+
+    asyncio.run(exercise_middleware())
+
+
+def test_unhandled_error_response_includes_request_id(
+    caplog: pytest.LogCaptureFixture, app: FastAPI,
+) -> None:
+    configure_logging()
+
+    @app.get("/test-error")
+    async def test_error() -> None:
+        raise RuntimeError("password=secret-db-url")
+
+    app_logger = logging.getLogger("app")
+    app_logger.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.INFO, logger="app"):
+            client = TestClient(app, raise_server_exceptions=False)
+            response = client.get("/test-error", headers={"X-Request-ID": "error-trace"})
+    finally:
+        app_logger.removeHandler(caplog.handler)
+
+    assert response.status_code == 500
+    assert response.text == "Internal Server Error"
+    assert response.headers["X-Request-ID"] == "error-trace"
+    events = [json.loads(record.getMessage()) for record in caplog.records]
+    assert [event["event"] for event in events] == ["request_failed", "request_completed"]
+    assert events[0]["level"] == "error"
+    assert events[0]["error_type"] == "RuntimeError"
+    assert events[0]["request_id"] == "error-trace"
+    assert any(frame["function"] == "test_error" for frame in events[0]["stack_trace"])
+    assert all(not record.exc_info for record in caplog.records)
+    assert events[1]["status_code"] == 500
+    assert events[1]["path"] == "/test-error"
+    assert events[1]["request_id"] == "error-trace"
+    assert "secret-db-url" not in caplog.text
+    with pytest.raises(RuntimeError, match="password=secret-db-url"):
+        TestClient(app).get("/test-error")
+
+
+def test_validation_error_response_includes_request_id(app: FastAPI) -> None:
+    client = TestClient(app)
+
+    response = client.post(
+        "/devices", json={}, headers={"X-Request-ID": "validation-trace"}
+    )
+
+    assert response.status_code == 422
+    assert response.headers["X-Request-ID"] == "validation-trace"
+
+
+def test_device_summary(app: FastAPI) -> None:
+    client = TestClient(app)
 
     empty = client.get("/devices/summary")
     assert empty.status_code == 200
@@ -92,8 +396,8 @@ def test_device_summary() -> None:
     }
 
 
-def test_missing_device_returns_not_found_for_get_and_status_update() -> None:
-    client = TestClient(create_app())
+def test_missing_device_returns_not_found_for_get_and_status_update(app: FastAPI) -> None:
+    client = TestClient(app)
     device_id = uuid4()
     expected_detail = f"Device {device_id} was not found"
 
@@ -104,8 +408,8 @@ def test_missing_device_returns_not_found_for_get_and_status_update() -> None:
     assert fetched.json() == updated.json() == {"detail": expected_detail}
 
 
-def test_probe_is_simulated_and_does_not_change_device_or_alerts() -> None:
-    client = TestClient(create_app())
+def test_probe_is_simulated_and_does_not_change_device_or_alerts(app: FastAPI) -> None:
+    client = TestClient(app)
     created = client.post(
         "/devices",
         json={
@@ -130,8 +434,8 @@ def test_probe_is_simulated_and_does_not_change_device_or_alerts() -> None:
     assert client.get("/alerts").json() == []
 
 
-def test_probe_missing_device_returns_not_found() -> None:
-    client = TestClient(create_app())
+def test_probe_missing_device_returns_not_found(app: FastAPI) -> None:
+    client = TestClient(app)
     device_id = uuid4()
 
     response = client.get(f"/devices/{device_id}/probe")
@@ -140,9 +444,7 @@ def test_probe_missing_device_returns_not_found() -> None:
     assert response.json() == {"detail": f"Device {device_id} was not found"}
 
 
-def test_duplicate_registration_returns_conflict() -> None:
-    app = create_app()
-
+def test_duplicate_registration_returns_conflict(app: FastAPI) -> None:
     def reject_duplicate() -> None:
         raise DeviceAlreadyExistsError("Device already exists")
 
@@ -157,8 +459,8 @@ def test_duplicate_registration_returns_conflict() -> None:
     assert response.json() == {"detail": "Device already exists"}
 
 
-def test_create_rejects_empty_name() -> None:
-    client = TestClient(create_app())
+def test_create_rejects_empty_name(app: FastAPI) -> None:
+    client = TestClient(app)
 
     response = client.post(
         "/devices",
@@ -168,8 +470,8 @@ def test_create_rejects_empty_name() -> None:
     assert response.status_code == 422
 
 
-def test_create_rejects_non_ipv4_address() -> None:
-    client = TestClient(create_app())
+def test_create_rejects_non_ipv4_address(app: FastAPI) -> None:
+    client = TestClient(app)
 
     response = client.post(
         "/devices",
@@ -179,8 +481,8 @@ def test_create_rejects_non_ipv4_address() -> None:
     assert response.status_code == 422
 
 
-def test_offline_transition_creates_one_utc_alert() -> None:
-    client = TestClient(create_app())
+def test_offline_transition_creates_one_utc_alert(app: FastAPI, sqlite_engine: Engine) -> None:
+    client = TestClient(app)
     payload = {
         "name": "Router",
         "device_type": "router",
@@ -205,10 +507,17 @@ def test_offline_transition_creates_one_utc_alert() -> None:
     assert alerts[0]["device_id"] == device["device_id"]
     assert "offline" in alerts[0]["message"]
     assert datetime.fromisoformat(alerts[0]["timestamp"]).utcoffset() == timedelta(0)
+    with Session(sqlite_engine) as session:
+        persisted_alerts = session.scalars(select(AlertRow)).all()
+        persisted_device = session.get(DeviceRow, UUID(device["device_id"]))
+        assert len(persisted_alerts) == 1
+        assert str(persisted_alerts[0].device_id) == device["device_id"]
+        assert persisted_device is not None
+        assert persisted_device.status == "offline"
 
 
-def test_openapi_documents_request_examples_and_error_responses() -> None:
-    client = TestClient(create_app())
+def test_openapi_documents_request_examples_and_error_responses(app: FastAPI) -> None:
+    client = TestClient(app)
     response = client.get("/openapi.json")
     assert response.status_code == 200
     schema = response.json()

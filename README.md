@@ -3,13 +3,66 @@
 A small FastAPI service for managing devices in the local SQLite database
 `netpulse.db`.
 
-Start the development server from the project root:
+## Before you begin
+
+Install dependencies and start the development server from the project root:
 
 ```bash
+python -m pip install -r requirements.txt
 python -m uvicorn app.main:app --reload
 ```
 
-Run tests with `pytest`.
+Open `http://127.0.0.1:8000/docs` to use the API. Run tests with
+`python -m pytest -q`. API tests override the database session with temporary
+SQLite databases and do not use `netpulse.db`.
+
+In PowerShell, check the response's request ID without changing data:
+
+```powershell
+$r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8000/health' -Headers @{'X-Request-ID' = 'lab-trace-health'}
+$r.Headers["X-Request-ID"]
+```
+
+Use `/docs` for normal request bodies.
+
+## Structured logs and request tracing
+
+At startup, application loggers default to INFO. Registration emits
+`device_registration_requested` and `device_registered`; a status transition
+emits `device_status_changed` and, for online-to-offline transitions,
+`offline_alert_created`. These success events occur before the request
+transaction commits and may be followed by a rollback. Domain errors emit one
+`device_request_failed` WARNING, and each request emits `request_completed`
+with its method, route template (or path), status and duration in milliseconds.
+Unexpected exceptions emit `request_failed` with the exception type and
+sanitized stack frames, without exception messages or local variables.
+Application events are JSON; query strings and request bodies are not logged.
+Top-level fields named `password`, `token`, `api_key`, `authorization`, or
+`secret` are redacted case-insensitively. This is a last-resort safety net, not
+a substitute for avoiding logs of whole bodies, personal data, and nested
+sensitive structures; those are not automatically redacted.
+Uvicorn's startup and access logs remain plain text. Unexpected exceptions are
+re-raised, so server-level error logs may still contain exception messages;
+configure those logs appropriately for sensitive deployments.
+HTTP responses include `X-Request-ID`, which also appears in application events
+for that request. Clients may supply 1-64 ASCII letters, digits, underscores, or
+hyphens; invalid or missing IDs are replaced with a generated ID.
+
+`request_id` correlates events from one HTTP request; `device_id` identifies
+the device across requests. A request completion event has the route template,
+not necessarily a `device_id`, so use `request_id` to join it to business
+events. For example (values are illustrative):
+
+```json
+{"event":"device_status_changed","level":"info","timestamp":"2026-01-01T00:00:00Z","request_id":"lab-trace-401","device_id":"00000000-0000-4000-8000-000000000001"}
+{"event":"offline_alert_created","level":"info","timestamp":"2026-01-01T00:00:00Z","request_id":"lab-trace-401","device_id":"00000000-0000-4000-8000-000000000001"}
+{"event":"request_completed","level":"info","timestamp":"2026-01-01T00:00:00Z","request_id":"lab-trace-401","method":"PATCH","path":"/devices/{device_id}/status","status_code":200,"duration_ms":5.0}
+```
+
+INFO records normal business events and completed requests. WARNING records
+handled domain errors; ERROR records unexpected exceptions. Log only
+purpose-specific, non-sensitive fields; do not put secrets or personal data
+in event names, request IDs, URL paths, or exception messages.
 
 FastAPI generates `/openapi.json` from the routes, response declarations, and
 Pydantic model schemas. Swagger UI at `/docs` uses that schema to display the
@@ -49,6 +102,21 @@ Open `http://127.0.0.1:8000/docs` and use **Try it out**:
 3. Send the same PATCH again, then call `GET /alerts`. Only one alert should
    have been created for that transition.
 
+To correlate the transition in the response and server logs, use the new
+device's ID in a curl request:
+
+```bash
+curl -i -X PATCH 'http://127.0.0.1:8000/devices/DEVICE_ID/status' \
+  -H 'Content-Type: application/json' \
+  -H 'X-Request-ID: lab-trace-401' \
+  -d '{"status":"offline"}'
+```
+
+The response includes `X-Request-ID: lab-trace-401`; search the JSON logs for
+that value to find the status change, alert creation, and request completion.
+Use a distinct request ID for each request. Repeating the offline update does
+not create another alert.
+
 Devices and alerts persist in `netpulse.db` across server restarts. The probe
 endpoint remains simulated and does not change device status or alerts.
 
@@ -63,8 +131,51 @@ blocks the event loop; production code should move that lookup to a synchronous
 interface is synchronous and does not provide ASGI's native async request
 handling.
 
+## Hands-on 4 completion checklist
+
+Existing APIs, SQLite persistence, summary, probe, and domain errors are
+preserved.
+
+- [x] Logging levels and structlog JSON events are configured at startup;
+  repeated configuration does not add duplicate handlers.
+- [x] Each HTTP request uses one validated or generated `X-Request-ID` in
+  application logs and response headers.
+- [x] Route and service events share `request_id` through context variables,
+  without passing IDs manually.
+- [x] Request completion logs include status and duration; handled domain
+  failures are traceable.
+- [x] Configured top-level sensitive keys are masked. Application logs exclude
+  request bodies; tests use fake secrets only. Redaction remains a last-resort
+  safety net, not protection for nested structures or sensitive messages.
+- [x] Tests use isolated SQLite databases, and all 48 tests pass.
+- [x] The offline-alert workflow can be investigated using one request ID;
+  repeating an offline update creates no duplicate alert.
+
+Next capstone: Continue hardening NetPulse without replacing its architecture
+or losing persistent data.
+
 ## Troubleshooting
 
+- **No JSON output**: Check that structlog is configured at application startup,
+  `_render_json` (which invokes `JSONRenderer`) is the last processor, and the
+  application logger level is INFO. Uvicorn logs remain plain text.
+- **Missing request ID**: Middleware must call `clear_contextvars()` and
+  `bind_contextvars()` before `call_next`; the processor chain must include
+  `merge_contextvars`.
+- **Duplicate log lines**: Remove extra logging handlers and avoid printing the
+  same event through both standard logging and structlog.
+- **Request ID differs between layers**: Generate or accept the ID once in
+  middleware, bind it to the request context, and reuse it in routes and
+  services rather than generating new IDs there.
+- **Tests change `netpulse.db`**: Override the same `get_session` dependency
+  used by the routes. TestClient tests must use a temporary SQLite database,
+  never the live database; clear overrides during teardown.
+- **Unexpected secret appears**: Remove request-body logging and check that
+  redaction runs before JSON rendering. It masks only explicitly configured
+  top-level keys, not nested values or secrets in messages.
+- **PowerShell command fails**: Use the `Invoke-WebRequest` example in
+  [Before you begin](#before-you-begin) and read
+  `$r.Headers["X-Request-ID"]`. Use `/docs` for normal request bodies.
 - **`ModuleNotFoundError: sqlalchemy`**: Activate the project environment and
   run `python -m pip install "SQLAlchemy>=2,<3"`.
 - **`no such table: devices`**: Import ORM models before
