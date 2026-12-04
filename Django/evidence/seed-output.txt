@@ -1,0 +1,9 @@
+Seed output recorded from the original two runs on the fresh project database:
+
+$ .venv/bin/python manage.py seed_devices
+Created: 15; Existing: 0; Current total: 15
+
+$ .venv/bin/python manage.py seed_devices
+Created: 0; Existing: 15; Current total: 15
+
+This is a transcription of the original command output, not a terminal screenshot.
