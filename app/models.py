@@ -21,7 +21,8 @@ class DeviceCreate(BaseModel):
     )
 
     name: str = Field(
-        min_length=1, description="Device name containing at least one non-whitespace character."
+        min_length=1, max_length=100,
+        description="Device name containing at least one non-whitespace character."
     )
     device_type: Literal["router", "switch", "server"]
     ip_address: str

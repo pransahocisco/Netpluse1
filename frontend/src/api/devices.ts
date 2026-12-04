@@ -1,3 +1,5 @@
+import { apiError, apiRequest } from './client'
+
 export const deviceTypes = ['router', 'switch', 'server'] as const
 export const deviceStatuses = ['online', 'offline'] as const
 
@@ -38,13 +40,13 @@ export async function fetchDevices(signal: AbortSignal, filters: DeviceFilters =
   if (filters.status) params.set('status', filters.status)
   if (filters.device_type) params.set('device_type', filters.device_type)
   const query = params.toString()
-  const response = await fetch(query ? `/devices?${query}` : '/devices', {
+  const response = await apiRequest(query ? `/devices?${query}` : '/devices', {
     signal,
     headers: { Accept: 'application/json' },
   })
 
   if (!response.ok) {
-    throw new Error(`The devices request returned HTTP ${response.status}.`)
+    throw new Error(apiError(response.status))
   }
 
   const data: unknown = await response.json()
@@ -77,11 +79,12 @@ function registrationError(data: unknown): string | undefined {
   return undefined
 }
 
-export async function registerDevice(payload: DeviceRegistration): Promise<Device> {
+export async function registerDevice(payload: DeviceRegistration, signal?: AbortSignal): Promise<Device> {
   let response: Response
   try {
-    response = await fetch('/devices', {
+    response = await apiRequest('/devices', {
       method: 'POST',
+      signal,
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     })
@@ -90,6 +93,7 @@ export async function registerDevice(payload: DeviceRegistration): Promise<Devic
   }
 
   if (!response.ok) {
+    if (response.status === 401 || response.status === 403) throw new Error(apiError(response.status))
     const fallback = response.status === 409
       ? 'This device already exists.'
       : response.status === 422
@@ -118,4 +122,14 @@ export async function registerDevice(payload: DeviceRegistration): Promise<Devic
     throw new Error(unexpectedResponse)
   }
   return data
+}
+
+export async function updateDeviceStatus(device: Device, signal: AbortSignal): Promise<void> {
+  const response = await apiRequest(`/devices/${encodeURIComponent(device.device_id)}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: device.status === 'online' ? 'offline' : 'online' }),
+    signal,
+  })
+  if (!response.ok) throw new Error(apiError(response.status))
 }

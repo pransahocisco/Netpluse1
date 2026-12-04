@@ -105,7 +105,7 @@ def test_app_startup_creates_database_tables(
         with temporary_sqlite_engine.connect() as connection:
             table_names = set(inspect(connection).get_table_names())
 
-    assert table_names == {"devices", "alerts"}
+    assert table_names == {"devices", "alerts", "users"}
     configure_logging.assert_called_once_with()
 
 

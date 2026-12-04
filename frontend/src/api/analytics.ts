@@ -1,4 +1,5 @@
 import { deviceTypes, type Device } from './devices'
+import { apiError, apiRequest } from './client'
 
 interface DeviceTypeAnalytics {
   device_type: Device['device_type']
@@ -68,9 +69,9 @@ function isDeviceAnalytics(value: unknown): value is DeviceAnalytics {
 }
 
 export async function fetchDeviceAnalytics(signal: AbortSignal): Promise<DeviceAnalytics> {
-  const response = await fetch('/analytics/devices', { signal, headers: { Accept: 'application/json' } })
+  const response = await apiRequest('/analytics/devices', { signal, headers: { Accept: 'application/json' } })
   if (!response.ok) {
-    throw new Error(`The analytics request returned HTTP ${response.status}.`)
+    throw new Error(apiError(response.status))
   }
   const data: unknown = await response.json()
   if (!isDeviceAnalytics(data)) {
