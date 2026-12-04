@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
-import { fetchDevices, type Device } from './api/devices'
+import { useEffect, useRef, useState } from 'react'
+import { deviceStatuses, deviceTypes, fetchDevices, type Device, type DeviceFilters } from './api/devices'
+import { DeviceRegistrationForm } from './components/DeviceRegistrationForm'
 import './App.css'
 
 type DeviceState =
@@ -9,7 +10,42 @@ type DeviceState =
 
 function App() {
   const [state, setState] = useState<DeviceState>({ status: 'loading' })
+  const [filteredState, setFilteredState] = useState<DeviceState>({ status: 'loading' })
+  const [filters, setFilters] = useState<DeviceFilters>({})
   const [attempt, setAttempt] = useState(0)
+  const [showRegistration, setShowRegistration] = useState(false)
+  const [successMessage, setSuccessMessage] = useState('')
+  const addButton = useRef<HTMLButtonElement>(null)
+  const registrationWasOpen = useRef(false)
+  const hasFilters = Boolean(filters.search || filters.status || filters.device_type)
+
+  useEffect(() => {
+    if (registrationWasOpen.current && !showRegistration) {
+      addButton.current?.focus()
+    }
+    registrationWasOpen.current = showRegistration
+  }, [showRegistration])
+
+  function closeRegistration() {
+    setShowRegistration(false)
+  }
+
+  function handleRegistered(device: Device) {
+    closeRegistration()
+    setSuccessMessage(`Device "${device.name}" registered successfully.`)
+    reloadDevices()
+  }
+
+  function reloadDevices() {
+    setState({ status: 'loading' })
+    setFilteredState({ status: 'loading' })
+    setAttempt((previous) => previous + 1)
+  }
+
+  function updateFilters(next: DeviceFilters) {
+    setFilteredState({ status: 'loading' })
+    setFilters(next)
+  }
 
   useEffect(() => {
     const controller = new AbortController()
@@ -34,18 +70,43 @@ function App() {
     return () => controller.abort()
   }, [attempt])
 
-  const devices = state.status === 'ready' ? state.devices : null
+  useEffect(() => {
+    const controller = new AbortController()
+
+    async function loadFilteredDevices() {
+      try {
+        const devices = await fetchDevices(controller.signal, filters)
+        if (!controller.signal.aborted) {
+          setFilteredState({ status: 'ready', devices })
+        }
+      } catch (error: unknown) {
+        if (!controller.signal.aborted) {
+          setFilteredState({
+            status: 'error',
+            message: error instanceof Error ? error.message : 'The request failed.',
+          })
+        }
+      }
+    }
+
+    void loadFilteredDevices()
+    return () => controller.abort()
+  }, [filters, attempt])
+
+  const inventoryState = filteredState
+  const devices = inventoryState.status === 'ready' ? inventoryState.devices : null
+  const allDevices = state.status === 'ready' ? state.devices : null
   const cards = [
-    { label: 'Total Devices', value: devices?.length, tone: 'total', detail: 'In your inventory' },
+    { label: 'Total Devices', value: allDevices?.length, tone: 'total', detail: 'In your inventory' },
     {
       label: 'Online Devices',
-      value: devices?.filter((device) => device.status === 'online').length,
+      value: allDevices?.filter((device) => device.status === 'online').length,
       tone: 'online',
       detail: 'Currently online',
     },
     {
       label: 'Offline Devices',
-      value: devices?.filter((device) => device.status === 'offline').length,
+      value: allDevices?.filter((device) => device.status === 'offline').length,
       tone: 'offline',
       detail: 'Currently offline',
     },
@@ -92,18 +153,82 @@ function App() {
           ))}
         </section>
 
-        <section className="inventory" aria-labelledby="inventory-title" aria-busy={state.status === 'loading'}>
+        {state.status === 'error' && (
+          <div className="summary-error form-error" role="alert">
+            <p>Unable to load full inventory totals. {state.message}</p>
+            <button type="button" className="secondary-button" onClick={reloadDevices}>Retry totals</button>
+          </div>
+        )}
+
+        <section className="inventory" aria-labelledby="inventory-title" aria-busy={inventoryState.status === 'loading'}>
           <div className="inventory-heading">
             <div>
               <h2 id="inventory-title">Device inventory</h2>
               <p>All registered devices and their current status.</p>
             </div>
-            {devices !== null && (
-              <span className="record-count">{devices.length} {devices.length === 1 ? 'device' : 'devices'}</span>
+            <div className="inventory-actions">
+              {devices !== null && (
+                <span className="record-count" role="status">
+                  {devices.length} {hasFilters ? 'matching ' : ''}{devices.length === 1 ? 'device' : 'devices'}
+                </span>
+              )}
+              <button ref={addButton} type="button" className="primary-button"
+                aria-expanded={showRegistration} aria-controls="device-registration"
+                disabled={showRegistration} onClick={() => {
+                  setSuccessMessage('')
+                  setShowRegistration(true)
+                }}>
+                Add Device
+              </button>
+            </div>
+          </div>
+
+          <div role="status" className={successMessage ? 'registration-success' : 'visually-hidden'}>
+            {successMessage}
+          </div>
+          <div id="device-registration">
+            {showRegistration && (
+              <DeviceRegistrationForm onCancel={closeRegistration} onRegistered={handleRegistered} />
             )}
           </div>
 
-          {state.status === 'loading' && (
+          <div className="inventory-filters" role="search" aria-label="Device inventory filters">
+            <label>
+              Search devices
+              <input type="search" placeholder="Search by name or IP" value={filters.search ?? ''}
+                onChange={(event) => updateFilters({ ...filters, search: event.currentTarget.value })} />
+            </label>
+            <label>
+              Filter by status
+              <select value={filters.status ?? ''} onChange={(event) => {
+                const status = deviceStatuses.find((value) => value === event.currentTarget.value)
+                updateFilters({ ...filters, status })
+              }}>
+                <option value="">All</option>
+                {deviceStatuses.map((status) => (
+                  <option key={status} value={status}>{status[0].toUpperCase() + status.slice(1)}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Filter by device type
+              <select value={filters.device_type ?? ''} onChange={(event) => {
+                const device_type = deviceTypes.find((value) => value === event.currentTarget.value)
+                updateFilters({ ...filters, device_type })
+              }}>
+                <option value="">All</option>
+                {deviceTypes.map((type) => (
+                  <option key={type} value={type}>{type[0].toUpperCase() + type.slice(1)}</option>
+                ))}
+              </select>
+            </label>
+            <button type="button" className="secondary-button" disabled={!hasFilters}
+              onClick={() => updateFilters({})}>
+              Clear Filters
+            </button>
+          </div>
+
+          {inventoryState.status === 'loading' && (
             <div className="inventory-state" role="status">
               <span className="loading-mark" aria-hidden="true" />
               <h3>Loading devices</h3>
@@ -111,14 +236,11 @@ function App() {
             </div>
           )}
 
-          {state.status === 'error' && (
+          {inventoryState.status === 'error' && (
             <div className="inventory-state error-state" role="alert">
               <h3>Unable to load devices</h3>
-              <p>{state.message} Check that FastAPI is running at http://127.0.0.1:8000.</p>
-              <button type="button" onClick={() => {
-                setState({ status: 'loading' })
-                setAttempt((previous) => previous + 1)
-              }}>
+              <p>{inventoryState.message} Check that FastAPI is running at http://127.0.0.1:8000.</p>
+              <button type="button" onClick={reloadDevices}>
                 Try again
               </button>
             </div>
@@ -126,8 +248,10 @@ function App() {
 
           {devices?.length === 0 && (
             <div className="inventory-state" role="status">
-              <h3>No devices yet</h3>
-              <p>Devices registered with the API will appear here.</p>
+              <h3>{hasFilters ? 'No matching devices' : 'No devices yet'}</h3>
+              <p>{hasFilters
+                ? 'Try a different search or clear the filters.'
+                : 'Select Add Device to register your first network device.'}</p>
             </div>
           )}
 
