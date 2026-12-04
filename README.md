@@ -38,13 +38,58 @@ npm run dev
 
 Open the local Vite URL shown in the terminal, usually
 `http://127.0.0.1:5173/`. The development proxy forwards `/devices` to
-FastAPI. The read-only dashboard fetches the complete JSON device list on
+FastAPI. The dashboard fetches the complete JSON device list on
 load, calculates total/online/offline cards, and displays the inventory with
 loading, empty, and error states. Refreshing fetches the persisted records
 again. `npm run lint` checks the frontend.
 
+Use **Search devices** to search names or IP addresses with the backend's
+case-insensitive substring matching. **Filter by status** and **Filter by device
+type** combine with the search in `GET /devices` query parameters, for example
+`/devices?search=branch&status=offline&device_type=router`. Empty controls omit
+their parameters; **Clear Filters** restores the full inventory. Filtering is
+performed by FastAPI, and superseded requests are cancelled. The summary cards
+always use the unfiltered inventory, even when the table has no matches.
+Registration refreshes both the full totals and the current filtered results.
+No pagination controls or pagination parameters are added.
+
+Select **Add Device** to open the registration form. Enter a non-blank name,
+choose router/switch/server, and supply a valid IPv4 address (no leading zeros).
+The form submits JSON to the existing `POST /devices`; the backend generates the
+ID and defaults the initial status to online. While submitting, controls are
+disabled. Success closes the form and reloads the inventory and summary cards.
+Validation, conflict, and network errors keep the entered values available for
+correction. If a connection fails after submission, check the inventory before
+retrying: the server may already have saved the device.
+
 For static production hosting, configure the web server to forward `/devices`
 to FastAPI as well; Vite's development proxy does not ship in the build.
+
+## Device registration contract
+
+`POST /devices` requires `name` (a non-blank string), `device_type` (`router`,
+`switch`, or `server`), and `ip_address` (a valid IPv4 address). `status` is
+optional: `online` by default, or `offline`. For example:
+
+```json
+{"name":"Registration check","device_type":"router","ip_address":"192.0.2.61"}
+```
+
+Success returns HTTP 201 and the complete device, including a server-generated
+UUID `device_id` and its status, after committing the request transaction.
+Invalid or missing fields return HTTP 422 with field-specific `detail` errors.
+Responses include `X-Request-ID` for correlation with application logs.
+
+The existing duplicate rule is UUID identity: attempting to register an
+already stored `device_id` raises HTTP 409 with a useful `detail` message.
+Because POST generates a fresh UUID, submitting the same name/IP again is
+currently allowed; neither name nor IP is unique. The seed script's name/IP
+skip rule does not impose API uniqueness. A stricter rule requires a separate
+business decision and must preserve existing records.
+
+React can use the existing Vite `/devices` proxy for POST as well as GET,
+without adding CORS configuration. In Swagger, use **Try it out** on POST,
+then GET the new device or list devices again to verify persistence.
 
 ## Structured logs and request tracing
 

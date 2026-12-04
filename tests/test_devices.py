@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from functools import partial
 import json
 import logging
 from uuid import UUID, uuid4
@@ -18,6 +19,7 @@ from app.db.models import AlertRow, DeviceRow
 from app.main import request_id_middleware
 from app.logging_config import configure_logging
 from app.models import DeviceCreate, DeviceResponse, StatusUpdate
+import app.routes.devices as device_routes
 from app.routes.devices import get_device_service
 from app.services.device_service import DeviceAlreadyExistsError
 
@@ -524,41 +526,129 @@ def test_probe_missing_device_returns_not_found(app: FastAPI) -> None:
     assert response.json() == {"detail": f"Device {device_id} was not found"}
 
 
-def test_duplicate_registration_returns_conflict(app: FastAPI) -> None:
-    def reject_duplicate() -> None:
-        raise DeviceAlreadyExistsError("Device already exists")
-
-    app.dependency_overrides[get_device_service] = reject_duplicate
-    client = TestClient(app)
-    response = client.post(
-        "/devices",
-        json={"name": "Router", "device_type": "router", "ip_address": "192.168.1.1"},
+def test_duplicate_registration_returns_conflict(
+    app: FastAPI, sqlite_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    device_id = uuid4()
+    monkeypatch.setattr(
+        device_routes, "DeviceResponse", partial(DeviceResponse, device_id=device_id)
     )
+    payload = {"name": "Router", "device_type": "router", "ip_address": "192.0.2.61"}
+    with TestClient(app) as client:
+        created = client.post("/devices", json=payload)
+        duplicate = client.post(
+            "/devices", json=payload, headers={"X-Request-ID": "registration-conflict"}
+        )
 
-    assert response.status_code == 409
-    assert response.json() == {"detail": "Device already exists"}
+    assert created.status_code == 201
+    assert duplicate.status_code == 409
+    assert duplicate.json() == {"detail": f"Device {device_id} already exists"}
+    assert duplicate.headers["X-Request-ID"] == "registration-conflict"
+    with Session(sqlite_engine) as session:
+        devices = session.scalars(select(DeviceRow)).all()
+        assert len(devices) == 1
+        assert devices[0].device_id == device_id
 
 
-def test_create_rejects_empty_name(app: FastAPI) -> None:
+def test_registration_with_same_fields_keeps_existing_uuid_identity_rule(
+    app: FastAPI, sqlite_engine: Engine
+) -> None:
+    payload = {"name": "Router", "device_type": "router", "ip_address": "192.0.2.61"}
+    with TestClient(app) as client:
+        first = client.post("/devices", json=payload)
+        second = client.post("/devices", json=payload)
+
+    assert first.status_code == second.status_code == 201
+    assert first.json()["device_id"] != second.json()["device_id"]
+    with Session(sqlite_engine) as session:
+        assert len(session.scalars(select(DeviceRow)).all()) == 2
+
+
+@pytest.mark.parametrize("name", ["", "   ", "\t\n"])
+def test_create_rejects_blank_name(app: FastAPI, name: str) -> None:
     client = TestClient(app)
 
     response = client.post(
         "/devices",
-        json={"name": "", "device_type": "router", "ip_address": "192.168.1.1"},
+        json={"name": name, "device_type": "router", "ip_address": "192.168.1.1"},
     )
 
     assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "name"]
 
 
-def test_create_rejects_non_ipv4_address(app: FastAPI) -> None:
+@pytest.mark.parametrize("ip_address", ["2001:db8::1", "not-an-ip", "999.1.1.1"])
+def test_create_rejects_non_ipv4_address(app: FastAPI, ip_address: str) -> None:
     client = TestClient(app)
 
     response = client.post(
         "/devices",
-        json={"name": "Server", "device_type": "server", "ip_address": "2001:db8::1"},
+        json={"name": "Server", "device_type": "server", "ip_address": ip_address},
     )
 
     assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "ip_address"]
+
+
+@pytest.mark.parametrize("field", ["name", "device_type", "ip_address"])
+def test_registration_requires_name_type_and_ip(app: FastAPI, field: str) -> None:
+    payload = {"name": "Router", "device_type": "router", "ip_address": "192.0.2.61"}
+    del payload[field]
+
+    response = TestClient(app).post("/devices", json=payload)
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", field]
+    assert response.json()["detail"][0]["type"] == "missing"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"), [("device_type", "firewall"), ("status", "unknown")]
+)
+def test_registration_rejects_invalid_type_and_status(
+    app: FastAPI, field: str, value: str
+) -> None:
+    payload = {"name": "Router", "device_type": "router", "ip_address": "192.0.2.61"}
+    payload[field] = value
+
+    response = TestClient(app).post("/devices", json=payload)
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", field]
+
+
+@pytest.mark.parametrize("initial_status", [None, "offline"])
+def test_registration_persists_across_app_instances(
+    app: FastAPI,
+    sqlite_engine: Engine,
+    isolated_app: Callable[[Engine], FastAPI],
+    initial_status: str | None,
+) -> None:
+    payload = {"name": "Registration check", "device_type": "router", "ip_address": "192.0.2.61"}
+    if initial_status is not None:
+        payload["status"] = initial_status
+    with TestClient(app) as client:
+        created = client.post(
+            "/devices", json=payload, headers={"X-Request-ID": "registration-created"}
+        )
+
+    assert created.status_code == 201
+    assert created.headers["X-Request-ID"] == "registration-created"
+    device = created.json()
+    device_id = UUID(device["device_id"])
+    assert device["status"] == (initial_status or "online")
+    with Session(sqlite_engine) as session:
+        row = session.get(DeviceRow, device_id)
+        assert row is not None
+        assert row.name == payload["name"]
+        assert row.device_type == payload["device_type"]
+        assert row.ip_address == payload["ip_address"]
+        assert row.status == device["status"]
+
+    with TestClient(isolated_app(sqlite_engine)) as restarted_client:
+        assert restarted_client.get(f"/devices/{device_id}").json() == device
+        assert restarted_client.get("/devices").json() == [device]
+        assert restarted_client.get("/alerts").json() == []
 
 
 def test_offline_transition_creates_one_utc_alert(app: FastAPI, sqlite_engine: Engine) -> None:

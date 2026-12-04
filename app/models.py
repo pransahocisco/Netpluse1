@@ -20,10 +20,19 @@ class DeviceCreate(BaseModel):
         }
     )
 
-    name: str = Field(min_length=1)
+    name: str = Field(
+        min_length=1, description="Device name containing at least one non-whitespace character."
+    )
     device_type: Literal["router", "switch", "server"]
     ip_address: str
     status: Literal["online", "offline"] = "online"
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("name must contain at least one non-whitespace character")
+        return value
 
     @field_validator("ip_address")
     @classmethod

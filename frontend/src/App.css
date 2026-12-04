@@ -165,6 +165,136 @@ h1 {
   color: #496073;
 }
 
+.inventory-actions, .form-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.primary-button, .secondary-button {
+  border: 1px solid #126d60;
+  border-radius: 6px;
+  padding: 11px 18px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.primary-button {
+  background: #126d60;
+  color: #fff;
+}
+
+.primary-button:hover:not(:disabled) { background: #0c584d; }
+
+.secondary-button {
+  background: #fff;
+  color: #126d60;
+}
+
+.secondary-button:hover:not(:disabled) { background: #edf7f4; }
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+fieldset:disabled button { cursor: wait; }
+
+.registration-panel {
+  border-top: 1px solid #dfe7ec;
+  padding: 24px;
+  background: #f7fafb;
+}
+
+.registration-panel h3 { margin: 0 0 8px; }
+
+.registration-panel > p, .field-help {
+  color: #526579;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.registration-panel > p { margin: 0 0 20px; }
+
+.registration-panel fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+
+.registration-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+  margin-bottom: 20px;
+}
+
+.inventory-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 16px;
+  padding: 20px 24px;
+  border-top: 1px solid #dfe7ec;
+  background: #f7fafb;
+}
+
+.inventory-filters button { min-height: 44px; }
+
+.summary-error p { margin: 0 0 12px; }
+
+.registration-fields label, .inventory-filters label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.registration-fields input, .registration-fields select,
+.inventory-filters input, .inventory-filters select {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  border: 1px solid #aebfc9;
+  border-radius: 6px;
+  background: #fff;
+  color: #182f43;
+  padding: 10px 12px;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 400;
+}
+
+.field-help { font-weight: 400; }
+
+.form-error, .registration-success {
+  border-radius: 6px;
+  padding: 14px 18px;
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.form-error {
+  color: #922b25;
+  background: #fff0ed;
+  border: 1px solid #ecc8c2;
+  margin: 0 0 18px;
+}
+
+.registration-success {
+  color: #12684c;
+  background: #e8f6ee;
+  border: 1px solid #b8dcca;
+  margin: 0 24px 24px;
+}
+
 .table-scroll {
   overflow-x: auto;
 }
@@ -319,5 +449,10 @@ tbody tr:hover {
   .summary-grid { grid-template-columns: 1fr; gap: 12px; }
   .summary-card { padding: 20px; }
   .card-value { margin-top: 12px; }
-  .inventory-heading { padding: 20px; align-items: flex-start; }
+  .inventory-heading { padding: 20px; align-items: flex-start; flex-wrap: wrap; }
+  .registration-panel { padding: 20px; }
+  .registration-fields { grid-template-columns: 1fr; gap: 16px; }
+  .inventory-filters { grid-template-columns: 1fr; padding: 20px; }
+  .inventory-filters button { justify-self: start; }
+  .registration-success { margin-inline: 20px; }
 }
