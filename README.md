@@ -131,6 +131,29 @@ blocks the event loop; production code should move that lookup to a synchronous
 interface is synchronous and does not provide ASGI's native async request
 handling.
 
+## Hands-on 4 completion checklist
+
+Existing APIs, SQLite persistence, summary, probe, and domain errors are
+preserved.
+
+- [x] Logging levels and structlog JSON events are configured at startup;
+  repeated configuration does not add duplicate handlers.
+- [x] Each HTTP request uses one validated or generated `X-Request-ID` in
+  application logs and response headers.
+- [x] Route and service events share `request_id` through context variables,
+  without passing IDs manually.
+- [x] Request completion logs include status and duration; handled domain
+  failures are traceable.
+- [x] Configured top-level sensitive keys are masked. Application logs exclude
+  request bodies; tests use fake secrets only. Redaction remains a last-resort
+  safety net, not protection for nested structures or sensitive messages.
+- [x] Tests use isolated SQLite databases, and all 48 tests pass.
+- [x] The offline-alert workflow can be investigated using one request ID;
+  repeating an offline update creates no duplicate alert.
+
+Next capstone: Continue hardening NetPulse without replacing its architecture
+or losing persistent data.
+
 ## Troubleshooting
 
 - **No JSON output**: Check that structlog is configured at application startup,
