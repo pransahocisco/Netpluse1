@@ -3,13 +3,55 @@
 A small FastAPI service for managing devices in the local SQLite database
 `netpulse.db`.
 
-Start the development server from the project root:
+Install dependencies and start the development server from the project root:
 
 ```bash
+python -m pip install -r requirements.txt
 python -m uvicorn app.main:app --reload
 ```
 
-Run tests with `pytest`.
+Open `http://127.0.0.1:8000/docs` to use the API. Run tests with
+`python -m pytest -q`. API tests override the database session with temporary
+SQLite databases and do not use `netpulse.db`.
+
+## Structured logs and request tracing
+
+At startup, application loggers default to INFO. Registration emits
+`device_registration_requested` and `device_registered`; a status transition
+emits `device_status_changed` and, for online-to-offline transitions,
+`offline_alert_created`. These success events occur before the request
+transaction commits and may be followed by a rollback. Domain errors emit one
+`device_request_failed` WARNING, and each request emits `request_completed`
+with its method, route template (or path), status and duration in milliseconds.
+Unexpected exceptions emit `request_failed` with the exception type and
+sanitized stack frames, without exception messages or local variables.
+Application events are JSON; query strings and request bodies are not logged.
+Top-level fields named `password`, `token`, `api_key`, `authorization`, or
+`secret` are redacted case-insensitively. This is a last-resort safety net, not
+a substitute for avoiding logs of whole bodies, personal data, and nested
+sensitive structures; those are not automatically redacted.
+Uvicorn's startup and access logs remain plain text. Unexpected exceptions are
+re-raised, so server-level error logs may still contain exception messages;
+configure those logs appropriately for sensitive deployments.
+HTTP responses include `X-Request-ID`, which also appears in application events
+for that request. Clients may supply 1-64 ASCII letters, digits, underscores, or
+hyphens; invalid or missing IDs are replaced with a generated ID.
+
+`request_id` correlates events from one HTTP request; `device_id` identifies
+the device across requests. A request completion event has the route template,
+not necessarily a `device_id`, so use `request_id` to join it to business
+events. For example (values are illustrative):
+
+```json
+{"event":"device_status_changed","level":"info","timestamp":"2026-01-01T00:00:00Z","request_id":"lab-trace-401","device_id":"00000000-0000-4000-8000-000000000001"}
+{"event":"offline_alert_created","level":"info","timestamp":"2026-01-01T00:00:00Z","request_id":"lab-trace-401","device_id":"00000000-0000-4000-8000-000000000001"}
+{"event":"request_completed","level":"info","timestamp":"2026-01-01T00:00:00Z","request_id":"lab-trace-401","method":"PATCH","path":"/devices/{device_id}/status","status_code":200,"duration_ms":5.0}
+```
+
+INFO records normal business events and completed requests. WARNING records
+handled domain errors; ERROR records unexpected exceptions. Log only
+purpose-specific, non-sensitive fields; do not put secrets or personal data
+in event names, request IDs, URL paths, or exception messages.
 
 FastAPI generates `/openapi.json` from the routes, response declarations, and
 Pydantic model schemas. Swagger UI at `/docs` uses that schema to display the
@@ -48,6 +90,21 @@ Open `http://127.0.0.1:8000/docs` and use **Try it out**:
    `PATCH /devices/{device_id}/status` and body `{"status": "offline"}`.
 3. Send the same PATCH again, then call `GET /alerts`. Only one alert should
    have been created for that transition.
+
+To correlate the transition in the response and server logs, use the new
+device's ID in a curl request:
+
+```bash
+curl -i -X PATCH 'http://127.0.0.1:8000/devices/DEVICE_ID/status' \
+  -H 'Content-Type: application/json' \
+  -H 'X-Request-ID: lab-trace-401' \
+  -d '{"status":"offline"}'
+```
+
+The response includes `X-Request-ID: lab-trace-401`; search the JSON logs for
+that value to find the status change, alert creation, and request completion.
+Use a distinct request ID for each request. Repeating the offline update does
+not create another alert.
 
 Devices and alerts persist in `netpulse.db` across server restarts. The probe
 endpoint remains simulated and does not change device status or alerts.
