@@ -8,8 +8,10 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 import app.main as main
+from app.auth import get_current_user
 from app.db.database import Base, get_session
 from app.db import models
+from app.db.models import UserRow
 
 
 @pytest.fixture
@@ -51,6 +53,9 @@ def isolated_app(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[Engine],
                 session.close()
 
         app.dependency_overrides[get_session] = override_get_session
+        app.dependency_overrides[get_current_user] = lambda: UserRow(
+            id=1, username="test-operator", hashed_password="unused", role="admin", is_active=True
+        )
         apps.append(app)
         return app
 

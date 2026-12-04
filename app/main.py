@@ -8,13 +8,17 @@ from uuid import uuid4
 
 import structlog
 from fastapi import FastAPI, Request, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from structlog.contextvars import bind_contextvars, clear_contextvars
 
 from app.db import models
+from app.config import CORS_ORIGINS, jwt_secret_key
 from app.db.database import Base, engine
 from app.logging_config import configure_logging
 from app.routes.analytics import router as analytics_router
+from app.routes.auth import router as auth_router
 from app.routes.devices import router as devices_router
 from app.services.device_service import DeviceAlreadyExistsError, DeviceError, DeviceNotFoundError
 
@@ -76,11 +80,34 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         configure_logging()
+        jwt_secret_key()
         Base.metadata.create_all(bind=engine)
         yield
 
     app = FastAPI(title="Device API", lifespan=lifespan)
     app.middleware("http")(request_id_middleware)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(CORS_ORIGINS),
+        allow_methods=["GET", "POST", "PATCH"],
+        allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+    )
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        return response
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+        errors = [
+            {"loc": error["loc"], "msg": error["msg"], "type": error["type"]}
+            for error in exc.errors()
+        ]
+        return JSONResponse(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, content={"detail": errors})
 
     # Starlette generates unhandled-error responses outside the HTTP middleware.
     @app.exception_handler(Exception)
@@ -88,7 +115,12 @@ def create_app() -> FastAPI:
         return PlainTextResponse(
             "Internal Server Error",
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            headers={"X-Request-ID": request.state.request_id},
+            headers={
+                "X-Request-ID": request.state.request_id,
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "DENY",
+                "Referrer-Policy": "strict-origin-when-cross-origin",
+            },
         )
 
     @app.exception_handler(DeviceAlreadyExistsError)
@@ -107,6 +139,7 @@ def create_app() -> FastAPI:
 
     app.include_router(devices_router)
     app.include_router(analytics_router)
+    app.include_router(auth_router)
     return app
 
 

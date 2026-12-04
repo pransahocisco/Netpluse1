@@ -13,9 +13,11 @@ export function DeviceRegistrationForm({ onCancel, onRegistered }: DeviceRegistr
   const nameInput = useRef<HTMLInputElement>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const controller = useRef<AbortController | null>(null)
 
   useEffect(() => {
     nameInput.current?.focus()
+    return () => controller.current?.abort()
   }, [])
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -33,15 +35,17 @@ export function DeviceRegistrationForm({ onCancel, onRegistered }: DeviceRegistr
 
     setError(null)
     setIsSubmitting(true)
+    controller.current = new AbortController()
     let device: Device
     try {
-      device = await registerDevice({ name, device_type: deviceType, ip_address: ipAddress })
+      device = await registerDevice({ name, device_type: deviceType, ip_address: ipAddress }, controller.current.signal)
     } catch (failure: unknown) {
+      if (controller.current.signal.aborted) return
       setError(failure instanceof Error ? failure.message : 'Registration failed. Please try again.')
       setIsSubmitting(false)
       return
     }
-    onRegistered(device)
+    if (!controller.current.signal.aborted) onRegistered(device)
   }
 
   return (

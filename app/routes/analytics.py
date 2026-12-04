@@ -2,11 +2,12 @@ import structlog
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
+from app.auth import get_current_user
 from app.db.database import get_session
 from app.models import DeviceAnalytics
 from app.repositories.sqlalchemy_analytics_repository import SQLAlchemyAnalyticsRepository
 
-router = APIRouter(prefix="/analytics", tags=["analytics"])
+router = APIRouter(prefix="/analytics", tags=["analytics"], dependencies=[Depends(get_current_user)])
 logger = structlog.get_logger(__name__)
 
 

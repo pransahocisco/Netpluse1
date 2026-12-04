@@ -7,4 +7,5 @@ netpulse.db-*
 backups/
 .env
 .env.*
+!.env.example
 NetPulse_HandsOn07_Source.zip

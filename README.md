@@ -3,23 +3,81 @@
 A small FastAPI service for managing devices in the local SQLite database
 `netpulse.db`.
 
+## Hands-on 9: local authentication
+
+See [SECURITY_ASSESSMENT.md](SECURITY_ASSESSMENT.md) for the assessment and
+limitations. On startup, `Base.metadata.create_all()` adds the independent
+`users` table without replacing devices or alerts. It does not migrate existing
+columns; use migrations for later schema changes. The existing database was
+backed up under ignored `backups/` before this change. SQLite stores timestamps
+without timezone information, so user response timestamps are restored to UTC.
+
+From the project root, install requirements and initialize a private local
+signing key (the command preserves an existing key and other `.env` entries):
+
+```bash
+python -m pip install -r requirements.txt
+python -m scripts.init_secret
+```
+
+In the ignored `.env` file, privately set `DEMO_ADMIN_PASSWORD` and
+`DEMO_VIEWER_PASSWORD` to different passwords of at least 12 characters.
+Do not share or commit passwords, hashes, JWTs or the signing key. Then run:
+
+```bash
+python -m scripts.seed_users
+python -m scripts.seed_users
+python -m pytest -q
+```
+
+The script creates missing `admin` and `viewer` users and skips existing
+usernames without modifying roles, passwords or active flags. It prints counts,
+not secrets. Existing accounts with those names may therefore require separate
+administrator attention. Tests use isolated SQLite databases.
+
+`POST /auth/login` is public and returns a short-lived access token;
+`GET /auth/me` returns a safe profile. `/health` and local API docs are public.
+Devices, alerts, analytics and the simulated read-only probe require a valid
+Bearer token. Only admins may `POST /devices` or `PATCH /devices/{id}/status`;
+viewers receive 403, while missing or invalid credentials receive 401.
+The backend checks the user's current active flag and role for every request.
+Swagger's **Authorize** control accepts an access token; never include it in
+screenshots or shared command history.
+
+Passwords are stored as salted Argon2 hashes, which are one-way verifiers.
+JWT signing uses a separate random secret to verify token integrity; signed
+tokens are not encrypted. Tokens expire after 30 minutes. React keeps the token
+and profile in memory only, so logout or refresh requires signing in again.
+There is no refresh token, token revocation, MFA, password reset or production
+rate limiting. Local HTTP is not secure transport; use HTTPS, deployment secret
+management and a production security review before deployment.
+
+For evidence, capture the login screen and, after signing in separately as
+each user, the admin controls and viewer read-only dashboard. Confirm logout
+and refresh require login. Never capture passwords, JWTs, signing keys or
+password hashes. The local `evidence/hands-on-9/` folder contains a login
+screenshot, test/build output, a live 401 and an explicitly isolated
+401/403/seed demonstration. Live role screenshots and live seed results
+require demo passwords and accounts to be configured first.
+
 ## Before you begin
 
 Install dependencies and start the development server from the project root:
 
 ```bash
 python -m pip install -r requirements.txt
-python -m uvicorn app.main:app --reload
+python -m scripts.init_secret
+python -m uvicorn app.main:app --reload --port 8001
 ```
 
-Open `http://127.0.0.1:8000/docs` to use the API. Run tests with
+Open `http://127.0.0.1:8001/docs` to use the API. Run tests with
 `python -m pytest -q`. API tests override the database session with temporary
 SQLite databases and do not use `netpulse.db`.
 
 In PowerShell, check the response's request ID without changing data:
 
 ```powershell
-$r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8000/health' -Headers @{'X-Request-ID' = 'lab-trace-health'}
+$r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8001/health' -Headers @{'X-Request-ID' = 'lab-trace-health'}
 $r.Headers["X-Request-ID"]
 ```
 
@@ -27,7 +85,7 @@ Use `/docs` for normal request bodies.
 
 ## React dashboard
 
-Keep FastAPI running at `http://127.0.0.1:8000`. In another terminal:
+Keep FastAPI running at `http://127.0.0.1:8001`. In another terminal:
 
 ```bash
 cd frontend
@@ -37,7 +95,8 @@ npm run dev
 ```
 
 Open the local Vite URL shown in the terminal, usually
-`http://127.0.0.1:5173/`. The development proxy forwards `/devices` to
+`http://127.0.0.1:5173/`. Sign in with an account created above. The
+development proxy forwards `/auth`, `/devices`, and `/analytics` to
 FastAPI. The dashboard fetches the complete JSON device list on
 load, calculates total/online/offline cards, and displays the inventory with
 loading, empty, and error states. Refreshing fetches the persisted records
@@ -53,7 +112,7 @@ always use the unfiltered inventory, even when the table has no matches.
 Registration refreshes both the full totals and the current filtered results.
 No pagination controls or pagination parameters are added.
 
-Select **Add Device** to open the registration form. Enter a non-blank name,
+Admins can select **Add Device** to open the registration form. Enter a non-blank name,
 choose router/switch/server, and supply a valid IPv4 address (no leading zeros).
 The form submits JSON to the existing `POST /devices`; the backend generates the
 ID and defaults the initial status to online. While submitting, controls are
@@ -62,8 +121,9 @@ Validation, conflict, and network errors keep the entered values available for
 correction. If a connection fails after submission, check the inventory before
 retrying: the server may already have saved the device.
 
-For static production hosting, configure the web server to forward `/devices`
-to FastAPI as well; Vite's development proxy does not ship in the build.
+For static production hosting, configure the web server to forward `/auth`,
+`/devices` and `/analytics` to FastAPI as well; Vite's development proxy does
+not ship in the build.
 
 ## Hands-on 7: read-only SQLite analytics
 
@@ -175,8 +235,9 @@ currently allowed; neither name nor IP is unique. The seed script's name/IP
 skip rule does not impose API uniqueness. A stricter rule requires a separate
 business decision and must preserve existing records.
 
-React can use the existing Vite `/devices` proxy for POST as well as GET,
-without adding CORS configuration. In Swagger, use **Try it out** on POST,
+React uses the Vite `/devices` proxy for POST as well as GET. CORS explicitly
+allows the localhost and 127.0.0.1 frontend origins on port 5173. In Swagger,
+authorize as an admin before using **Try it out** on POST,
 then GET the new device or list devices again to verify persistence.
 
 ## Structured logs and request tracing
@@ -277,7 +338,7 @@ does not touch `netpulse.db`.
 
 ## Test alerts in Swagger
 
-Open `http://127.0.0.1:8000/docs` and use **Try it out**:
+Open `http://127.0.0.1:8001/docs`, authenticate as admin, and use **Try it out**:
 
 1. Register a device with `POST /devices`, leaving its status as `online`.
 2. Copy the `device_id` from the response. Use it with
@@ -289,7 +350,8 @@ To correlate the transition in the response and server logs, use the new
 device's ID in a curl request:
 
 ```bash
-curl -i -X PATCH 'http://127.0.0.1:8000/devices/DEVICE_ID/status' \
+curl -i -X PATCH 'http://127.0.0.1:8001/devices/DEVICE_ID/status' \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
   -H 'Content-Type: application/json' \
   -H 'X-Request-ID: lab-trace-401' \
   -d '{"status":"offline"}'

@@ -1,0 +1,2 @@
+{"detail":"Invalid credentials or token"}
+HTTP 401

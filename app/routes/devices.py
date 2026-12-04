@@ -4,6 +4,7 @@ from uuid import UUID
 import structlog
 from fastapi import APIRouter, Depends, Query, status
 
+from app.auth import get_current_user, require_admin
 from app.db.database import Session, get_session
 from app.models import (
     AlertResponse,
@@ -40,6 +41,7 @@ def get_device_service(
     response_model=DeviceResponse,
     status_code=status.HTTP_201_CREATED,
     responses={409: {"description": "Device ID already exists"}},
+    dependencies=[Depends(require_admin)],
 )
 def create_device(
     payload: DeviceCreate,
@@ -50,7 +52,7 @@ def create_device(
     return service.register(device)
 
 
-@router.get("/devices", response_model=list[DeviceResponse])
+@router.get("/devices", response_model=list[DeviceResponse], dependencies=[Depends(get_current_user)])
 def list_devices(
     service: DeviceService = Depends(get_device_service, scope="function"),
     status: Literal["online", "offline"] | None = None,
@@ -64,7 +66,7 @@ def list_devices(
     )
 
 
-@router.get("/devices/summary", response_model=DeviceSummary)
+@router.get("/devices/summary", response_model=DeviceSummary, dependencies=[Depends(get_current_user)])
 def get_device_summary(
     service: DeviceService = Depends(get_device_service, scope="function"),
 ) -> DeviceSummary:
@@ -75,6 +77,7 @@ def get_device_summary(
     "/devices/{device_id}",
     response_model=DeviceResponse,
     responses={404: {"description": "Device not found"}},
+    dependencies=[Depends(get_current_user)],
 )
 def get_device(
     device_id: UUID,
@@ -87,6 +90,7 @@ def get_device(
     "/devices/{device_id}/probe",
     response_model=ProbeResponse,
     responses={404: {"description": "Device not found"}},
+    dependencies=[Depends(get_current_user)],
 )
 async def probe_device(
     device_id: UUID,
@@ -100,6 +104,7 @@ async def probe_device(
     "/devices/{device_id}/status",
     response_model=DeviceResponse,
     responses={404: {"description": "Device not found"}},
+    dependencies=[Depends(require_admin)],
 )
 def update_device(
     device_id: UUID,
@@ -109,7 +114,7 @@ def update_device(
     return service.update_status(device_id, payload.status)
 
 
-@router.get("/alerts", response_model=list[AlertResponse], tags=["alerts"])
+@router.get("/alerts", response_model=list[AlertResponse], tags=["alerts"], dependencies=[Depends(get_current_user)])
 def list_alerts(
     repository: DeviceRepository = Depends(get_device_repository, scope="function"),
 ) -> list[AlertResponse]:

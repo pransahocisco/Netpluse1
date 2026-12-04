@@ -1,0 +1,6 @@
+Isolated first seed (created, existing): (2, 0)
+Isolated second seed (created, existing): (0, 2)
+Isolated users (username, role, active): [('admin', 'admin', True), ('viewer', 'viewer', True)]
+Missing token GET /devices: 401
+Viewer POST /devices: 403
+Admin POST /devices: 201
